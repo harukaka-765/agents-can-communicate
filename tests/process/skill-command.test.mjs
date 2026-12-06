@@ -148,8 +148,14 @@ test("every shipped skill is templated, none forgotten", async () => {
     }
   }
 
-  assert.equal(roots.length, ADAPTERS.length, roots.map(item => item.file).join("\n"));
-  for (const { file, text } of roots) {
+  const piSkill = roots.find(item => item.file.includes(`${path.sep}adapter-pi${path.sep}`));
+  assert.equal(roots.length, ADAPTERS.length + 1, roots.map(item => item.file).join("\n"));
+  assert.notEqual(piSkill, undefined, "the Pi extension skill was not discovered");
+  assert.equal(piSkill.text.includes("{{ACC}}"), false,
+    "the Pi skill uses MCP tools and must not ship CLI template placeholders");
+  assert.match(piSkill.text, /`acc_status`[\s\S]*`acc_inbox`/,
+    "the Pi skill does not teach its native ACC MCP tools");
+  for (const { file, text } of roots.filter(item => item !== piSkill)) {
     assert.match(text, /\{\{ACC\}\}/, `${file} ships without the placeholder to replace`);
   }
 });

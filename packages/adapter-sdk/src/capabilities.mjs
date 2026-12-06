@@ -155,7 +155,7 @@ export function defineAdapter(manifest) {
   // How the hook runner learns which product and which version a session runs
   // in, from the process that runs it rather than the binary on PATH. Both are
   // optional; an adapter without them is matched by client.command.
-  for (const method of ["identifyClientProcess", "clientVersionOf"]) {
+  for (const method of ["identifyClientProcess", "clientVersionOf", "participantForSession"]) {
     if (manifest[method] !== undefined && typeof manifest[method] !== "function") {
       usage(`optional client method ${method} must be a function`, { id: manifest.id, method });
     }

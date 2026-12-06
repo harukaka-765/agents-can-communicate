@@ -605,8 +605,10 @@ const HANDLERS = {
     const session = await context.service.openSession({
       ...opening,
       workspaceId: context.descriptor.id,
-      participantId: participantFor(adapterId, event.sessionId, context.env),
-      displayName: participantFor(adapterId, event.sessionId, context.env),
+      participantId: adapter.participantForSession?.(event)
+        ?? participantFor(adapterId, event.sessionId, context.env),
+      displayName: adapter.participantForSession?.(event)
+        ?? participantFor(adapterId, event.sessionId, context.env),
       harness: adapterId,
       parentSessionId: null,
       // Declared from what this adapter proved, not from the fact that it is an
@@ -1031,8 +1033,22 @@ export async function registerNativeSession({ adapterId, adapters, event: target
       context.service = createCoordinationService({ store, clock: runtime.clock, ids: runtime.ids });
       if (await loadSessionBinding({ runtimeDir: context.paths.root,
         harnessSessionId: event.sessionId }) !== null) return skipped("known");
-      const started = await HANDLERS.sessionStart({ event, context, adapter, adapterId, binding: null,
-        paths: context.paths, readProcessTable: async () => new Map(), probeClientVersion,
+      const participantId = adapter.participantForSession?.(event)
+        ?? participantFor(adapterId, event.sessionId, context.env);
+      const candidates = await context.service.listLiveSessions({ participantId,
+        workspaceId: context.descriptor.id });
+      const reusable = [];
+      for (const candidate of candidates) {
+        const located = await context.service.locateSession(candidate.sessionId);
+        if (located?.record.generation === candidate.generation
+          && located.record.participantId === participantId && located.record.harness === "mcp"
+          && located.record.state === "open") reusable.push(located.record);
+      }
+      const existingOwner = reusable.length === 1 ? reusable[0] : null;
+      const started = await HANDLERS.sessionStart({ event, context, adapter, adapterId,
+        binding: existingOwner === null ? null : { accSessionId: existingOwner.sessionId,
+          generation: existingOwner.generation, clientPid }, paths: context.paths,
+        readProcessTable: async () => new Map(), probeClientVersion,
         platform, deadline, knownClientPid: clientPid, pins: false });
       const session = await context.service.locateSession(started.accSessionId);
       return { registered: true, sessionId: started.accSessionId,

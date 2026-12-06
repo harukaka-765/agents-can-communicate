@@ -9,7 +9,7 @@ const run = promisify(execFile);
 export const repo = path.resolve(import.meta.dirname, "..", "..");
 
 export const ADAPTER_PACKAGES = Object.freeze(["adapter-antigravity", "adapter-claude-code",
-  "adapter-codex", "adapter-gemini-cli", "adapter-grok", "adapter-kimi"]);
+  "adapter-codex", "adapter-gemini-cli", "adapter-grok", "adapter-kimi", "adapter-pi"]);
 export const adapterPackage = adapterId => `adapter-${adapterId.replaceAll("_", "-")}`;
 
 /**
