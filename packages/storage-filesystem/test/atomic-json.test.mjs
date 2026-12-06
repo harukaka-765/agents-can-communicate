@@ -7,13 +7,14 @@ import test from "node:test";
 
 import { EXIT } from "@agents-can-communicate/protocol";
 
+import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
 import { listDirectoryEntries, listJsonFiles, publishAtomic, readJsonIfPresent }
   from "../src/atomic-json.mjs";
 import { readRegularNoFollow } from "../src/safe-file.mjs";
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "acc-atomic-")));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => removeFixture(root));
   const tmpDir = path.join(root, "tmp");
   const stageDir = path.join(root, "stage");
   const records = path.join(root, "records");
