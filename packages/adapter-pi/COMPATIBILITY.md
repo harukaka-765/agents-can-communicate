@@ -8,7 +8,9 @@
 
 ## Delivery behavior
 
-The Pi extension opens an ephemeral loopback HTTP endpoint bound only to `127.0.0.1`. It writes the session id, process id, working directory, port and random bearer token to a per-session file under the Pi profile. On POSIX, the adapter requires a current-user-owned endpoint directory and owner-only directory/file modes, and rejects symlinks. On Windows, Node does not expose ACL ownership or permission checks, so files inherit the Pi profile directory ACL and the adapter rejects non-files and symlinks. ACC verifies the process and authenticated health response before recording a generation-bound delivery binding. The endpoint accepts only a message id; peer bodies remain in the ACC inbox. Shutdown removes the endpoint file only when its stored session id, process id and token still match the extension instance.
+The Pi extension binds a wake endpoint to `127.0.0.1`. Each launch publishes a distinct private record under the Pi profile, so an old record cannot block a resumed session. Discovery ignores dead process IDs before probing candidates. POSIX requires owner-only directory and file permissions; Windows requires a private access list and verifies it before writing the bearer token. An existing directory that cannot be verified is not modified. The ACC runtime binding refers to that record without storing a second copy of the token. Health and wake use direct loopback HTTP connections rather than a configured proxy.
+
+The MCP process launched for a Pi session proves ownership using a separate per-launch credential and the Pi parent process. ACC binds it to the exact native session and generation, never a participant-name match. If the extension cannot safely publish a wake endpoint, it exposes only a separate durable MCP inbox. Wake carries a message ID, not its body. The endpoint authenticates before reading the body, and shutdown closes its connections and removes its own record.
 
 The captured Pi-to-Pi exchange completed in both directions without input in the receiving session.
 

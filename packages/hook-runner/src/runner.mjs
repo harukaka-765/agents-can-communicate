@@ -499,6 +499,7 @@ const HANDLERS = {
   // generation runs for the session until its first real hook pins its own.
   async sessionStart({ event, context, adapter, adapterId, binding, paths,
     readProcessTable, probeClientVersion, platform, deadline, knownClientPid, pins = true,
+    bindingKey = event.sessionId, clientInstance,
     tableRead: started = null, mark = () => {}, clientRestarted = false }) {
     // Where this session's pin lives, resolved once and reused at every write
     // below. Beside `paths.root`, never inside it: see `managerRootFor`.
@@ -509,8 +510,8 @@ const HANDLERS = {
     // keep only the generation identity needed for a successful resume.
     if (binding !== null) {
       const facts = await runtimeFacts(import.meta.url);
-      await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: event.sessionId,
-        accSessionId: binding.accSessionId, generation: binding.generation, ...facts });
+      await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: bindingKey,
+        accSessionId: binding.accSessionId, generation: binding.generation, clientInstance, ...facts });
       // The pid this binding already knew keeps the refreshed pin reapable if
       // the lookup below cannot find the client.
       await writePin({ root: pinRoot, harnessSessionId: event.sessionId, runtimeRoot: facts.runtimeRoot,
@@ -582,9 +583,9 @@ const HANDLERS = {
       });
       if (resumed !== null) {
         const hookBinding = { accSessionId: resumed.sessionId, generation: resumed.generation,
-          ...clientFacts, clientPid };
+          ...clientFacts, clientPid, clientInstance };
         const facts = await runtimeFacts(import.meta.url);
-        await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: event.sessionId,
+        await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: bindingKey,
           ...hookBinding, ...facts });
         await writePin({ root: pinRoot, harnessSessionId: event.sessionId, runtimeRoot: facts.runtimeRoot,
           version: facts.version, storeVersion: facts.storeVersion, clientPid });
@@ -598,17 +599,16 @@ const HANDLERS = {
     const opening = { sessionId: context.service.ids.next("session"),
       generation: context.service.ids.next("generation") };
     const openingFacts = await runtimeFacts(import.meta.url);
-    await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: event.sessionId,
-      accSessionId: opening.sessionId, generation: opening.generation, ...openingFacts });
+    await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: bindingKey,
+      accSessionId: opening.sessionId, generation: opening.generation, clientInstance, ...openingFacts });
     await writePin({ root: pinRoot, harnessSessionId: event.sessionId, runtimeRoot: openingFacts.runtimeRoot,
       version: openingFacts.version, storeVersion: openingFacts.storeVersion, clientPid });
+    const participantId = adapter.participantForSession?.(event)
+      ?? participantFor(adapterId, event.sessionId, context.env);
     const session = await context.service.openSession({
       ...opening,
       workspaceId: context.descriptor.id,
-      participantId: adapter.participantForSession?.(event)
-        ?? participantFor(adapterId, event.sessionId, context.env),
-      displayName: adapter.participantForSession?.(event)
-        ?? participantFor(adapterId, event.sessionId, context.env),
+      participantId, displayName: participantId,
       harness: adapterId,
       parentSessionId: null,
       // Declared from what this adapter proved, not from the fact that it is an
@@ -620,9 +620,9 @@ const HANDLERS = {
       descriptor: context.descriptor,
     });
     const hookBinding = { accSessionId: session.sessionId, generation: session.generation,
-      ...clientFacts, clientPid };
+      ...clientFacts, clientPid, clientInstance };
     const openedFacts = await runtimeFacts(import.meta.url);
-    await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: event.sessionId,
+    await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: bindingKey,
       ...hookBinding, ...openedFacts });
     await writePin({ root: pinRoot, harnessSessionId: event.sessionId, runtimeRoot: openedFacts.runtimeRoot,
       version: openedFacts.version, storeVersion: openedFacts.storeVersion, clientPid });
@@ -1014,44 +1014,62 @@ function migrationNotice(adapter, kind) {
  */
 export async function registerNativeSession({ adapterId, adapters, event: target, clientPid,
   workspaceId, dataHome, env = {}, runtime = defaultRuntime(), budgetMs = DEFAULT_BUDGET_MS,
-  probeClientVersion = defaultProbeClientVersion, platform = `${process.platform}-${process.arch}` }) {
+  probeClientVersion = defaultProbeClientVersion, platform = `${process.platform}-${process.arch}`,
+  mcpLaunch }) {
   const deadline = Date.now() + budgetMs;
   const skipped = reason => ({ registered: false, reason });
   const register = async () => {
     const adapter = adapters?.[adapterId];
     if (adapter === undefined || !Number.isInteger(clientPid) || clientPid <= 0) return skipped("unsupported");
-    const event = normalizedEvent({ kind: "sessionStart", sessionId: target?.sessionId, cwd: target?.cwd });
+    const shared = typeof adapter.authorizeMcpSession === "function";
+    if (mcpLaunch !== undefined && !shared) return skipped("unsupported");
+    const owner = mcpLaunch === undefined ? null : await adapter.authorizeMcpSession({
+      launch: mcpLaunch, cwd: target?.cwd, clientPid, env });
+    if (mcpLaunch !== undefined && !owner) return skipped("unauthorized");
+    assertHookBudget(deadline);
+    const event = normalizedEvent({ kind: "sessionStart", sessionId: owner?.event.sessionId ?? target?.sessionId,
+      cwd: owner?.event.cwd ?? target?.cwd });
+    const clientInstance = shared ? owner?.instance ?? target?.instance : undefined;
+    const participantId = shared ? adapter.participantForSession?.(event) : null;
+    if (shared && (participantId == null || owner && owner.participantId !== participantId)) {
+      return skipped("unauthorized");
+    }
+    const bindingKey = shared ? `native:${adapterId}:${event.sessionId}` : event.sessionId;
     const { ACC_PARTICIPANT: _callerName, ...hostEnv } = env;
     const context = await openContext({ event, adapterId, dataHome, runtime, env: hostEnv, deadline });
     if (workspaceId !== undefined && context.descriptor.id !== workspaceId) return skipped("other_workspace");
-    return withSessionLifecycle({ root: context.paths.root, sessionId: event.sessionId,
+    return withSessionLifecycle({ root: context.paths.root, sessionId: bindingKey,
       clock: runtime.clock, deadlineAt: deadline }, async () => {
-      // As in runHook: recover a write a previous holder journalled before
-      // interpreting the binding.
+      // Recover interrupted store writes before comparing the native owner.
       const store = await openFilesystemStore({ root: context.paths.root, clock: runtime.clock,
         ids: runtime.ids, workspaceId: context.descriptor.id, deadlineAt: deadline });
       context.service = createCoordinationService({ store, clock: runtime.clock, ids: runtime.ids });
-      if (await loadSessionBinding({ runtimeDir: context.paths.root,
-        harnessSessionId: event.sessionId }) !== null) return skipped("known");
-      const participantId = adapter.participantForSession?.(event)
-        ?? participantFor(adapterId, event.sessionId, context.env);
-      const candidates = await context.service.listLiveSessions({ participantId,
-        workspaceId: context.descriptor.id });
-      const reusable = [];
-      for (const candidate of candidates) {
-        const located = await context.service.locateSession(candidate.sessionId);
-        if (located?.record.generation === candidate.generation
-          && located.record.participantId === participantId && located.record.harness === "mcp"
-          && located.record.state === "open") reusable.push(located.record);
+      assertHookBudget(deadline);
+      let binding = await loadSessionBinding({ runtimeDir: context.paths.root, harnessSessionId: bindingKey });
+      if (binding !== null && !shared) return skipped("known");
+      if (binding !== null) {
+        const located = await context.service.locateSession(binding.accSessionId, context.descriptor.id);
+        const record = located?.record;
+        if (record?.generation !== binding.generation || record.harness !== adapterId
+          || record.participantId !== participantId) binding = null;
+        else if (binding.clientPid === clientPid && binding.clientInstance === clientInstance) {
+          // Do not reopen an explicitly finished session on a tool retry from
+          // this launch. A genuine fresh launch can allocate a new generation.
+          return owner === null ? skipped("known") : {
+            registered: true, sessionId: record.sessionId, generation: record.generation,
+            participantId, workspaceId: context.descriptor.id,
+          };
+        } else if (record.state !== "open") binding = null;
+        else if (binding.clientPid && binding.clientPid !== clientPid && !clientGone(binding)) {
+          return skipped("owner_still_running");
+        }
       }
-      const existingOwner = reusable.length === 1 ? reusable[0] : null;
-      const started = await HANDLERS.sessionStart({ event, context, adapter, adapterId,
-        binding: existingOwner === null ? null : { accSessionId: existingOwner.sessionId,
-          generation: existingOwner.generation, clientPid }, paths: context.paths,
-        readProcessTable: async () => new Map(), probeClientVersion,
+      const started = await HANDLERS.sessionStart({ event, context, adapter, adapterId, binding,
+        bindingKey, clientInstance, paths: context.paths, readProcessTable: async () => new Map(), probeClientVersion,
         platform, deadline, knownClientPid: clientPid, pins: false });
       const session = await context.service.locateSession(started.accSessionId);
       return { registered: true, sessionId: started.accSessionId,
+        ...(shared ? { generation: session?.record.generation } : {}),
         participantId: session?.record.participantId ?? null, workspaceId: context.descriptor.id,
         nativeBinding: started.nativeBinding };
     });
@@ -1108,7 +1126,8 @@ export async function registerDiscoveredSessions({ adapters, loadAdapters, works
     for (const candidate of Array.isArray(found) ? found : []) {
       if (remaining() === 0) return registered;
       const result = await registerNativeSession({ adapterId: adapter.id, adapters: registry,
-        event: { sessionId: candidate?.sessionId, cwd: candidate?.cwd }, clientPid: candidate?.clientPid,
+        event: { sessionId: candidate?.sessionId, cwd: candidate?.cwd, instance: candidate?.instance },
+        clientPid: candidate?.clientPid,
         workspaceId, dataHome, env, budgetMs: remaining(),
         ...(runtime ? { runtime } : {}), ...(probeClientVersion ? { probeClientVersion } : {}),
         ...(platform ? { platform } : {}) });

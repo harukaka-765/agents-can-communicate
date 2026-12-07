@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createPiAdapter } from "../src/adapter.mjs";
+import { writePrivateEndpoint } from "../src/endpoint-store.mjs";
 import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
 
 const adapter = createPiAdapter();
@@ -16,7 +17,7 @@ test("Pi registers as a live participant with wake-only delivery", () => {
   assert.equal(adapter.capabilities.delivery.livePush, true);
   assert.equal(adapter.nativeDelivery.offerKind, "wake");
   assert.equal(adapter.nativeDelivery.minimum, "1.8.0");
-  assert.equal(adapter.participantForSession({ sessionId: "pi-session-1" }), "pi-pi-session-1");
+  assert.equal(adapter.participantForSession({ sessionId: "pi-session-123456" }), "pi-pi-session-123456");
   assert.equal(adapter.participantForSession({ sessionId: "" }), null);
 });
 
@@ -25,9 +26,8 @@ test("Pi native binding requires matching session, cwd, pid and authenticated lo
   const home = path.join(root, "home");
   const runtimeDir = path.join(root, "runtime");
   const endpointDir = path.join(home, ".pi", "agent", "acc-wake");
-  await mkdir(endpointDir, { recursive: true, mode: 0o700 });
+  await mkdir(path.dirname(endpointDir), { recursive: true, mode: 0o700 });
   await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
-  await chmod(endpointDir, 0o700).catch(() => {});
   await chmod(runtimeDir, 0o700).catch(() => {});
   t.after(() => removeFixture(root));
 
@@ -48,13 +48,11 @@ test("Pi native binding requires matching session, cwd, pid and authenticated lo
   const address = server.address();
   const record = { version: 1, sessionId, pid: process.pid, cwd,
     url: `http://127.0.0.1:${address.port}/wake`, token };
-  const file = path.join(endpointDir, `${sessionId}.json`);
-  await writeFile(file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
-  await chmod(file, 0o600).catch(() => {});
-
+  const file = path.join(endpointDir, `${process.pid}-${randomBytes(16).toString("hex")}_${sessionId}.json`);
+  await writePrivateEndpoint(file, record);
   const bind = event => adapter.bindNativeSession({ event: { sessionId, cwd, ...event },
     clientPid: process.pid, clientVersion: "1.8.0", runtimeDir, env: { HOME: home },
-    context: { home } });
+    context: { home }, timeoutMs: 2_500 });
   assert.equal((await bind({ sessionId: "another-session" })).supported, false);
   assert.equal((await bind({ cwd: path.join(root, "elsewhere") })).supported, false);
   assert.equal((await adapter.bindNativeSession({ event: { sessionId, cwd }, clientPid: process.pid + 1,
@@ -65,6 +63,8 @@ test("Pi native binding requires matching session, cwd, pid and authenticated lo
   await chmod(file, 0o600).catch(() => {});
   const accepted = await bind({});
   assert.equal(accepted.supported, true, JSON.stringify(accepted));
+  const bound = await readFile(path.join(runtimeDir, "pi-native-endpoints", `${accepted.opaqueEndpointRef}.json`), "utf8");
+  assert.equal(bound.includes(token), false, "the runtime reference must never persist the bearer token");
   assert.equal((await adapter.discoverNativeSessions({ env: { HOME: home }, context: { home } })).length, 1);
 
   const offered = await adapter.offerMessage({ binding: accepted,
@@ -80,15 +80,13 @@ test("Pi discovery rejects an endpoint with a non-loopback URL and keeps offline
   const root = await mkdtemp(path.join(os.tmpdir(), "acc-pi-offline-"));
   const home = path.join(root, "home");
   const endpointDir = path.join(home, ".pi", "agent", "acc-wake");
-  await mkdir(endpointDir, { recursive: true, mode: 0o700 });
-  await chmod(endpointDir, 0o700).catch(() => {});
+  await mkdir(path.dirname(endpointDir), { recursive: true, mode: 0o700 });
   t.after(() => removeFixture(root));
   const sessionId = "pi-session-offline-123456";
   const record = { version: 1, sessionId, pid: process.pid, cwd: path.resolve(root),
     url: "http://example.com:1234/wake", token: randomBytes(32).toString("hex") };
-  const file = path.join(endpointDir, `${sessionId}.json`);
-  await writeFile(file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
-  await chmod(file, 0o600).catch(() => {});
+  const file = path.join(endpointDir, `${process.pid}-${randomBytes(16).toString("hex")}_${sessionId}.json`);
+  await writePrivateEndpoint(file, record);
   assert.deepEqual(await adapter.discoverNativeSessions({ env: { HOME: home }, context: { home } }), []);
   assert.equal((await adapter.offerMessage({ binding: { opaqueEndpointRef: "pi_00000000000000000000000000000000" },
     message: { messageId: "message_offline" }, runtimeDir: path.join(root, "runtime") })).accepted, false);

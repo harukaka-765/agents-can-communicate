@@ -43,7 +43,7 @@ function assertBindingDeadline(deadlineAt) {
 }
 
 export async function storeSessionBinding({ runtimeDir, harnessSessionId, accSessionId,
-  generation, clientVersion, clientName, platform, clientPid, deadlineAt, storeVersion, runtimeRoot }) {
+  generation, clientVersion, clientName, platform, clientPid, clientInstance, deadlineAt, storeVersion, runtimeRoot }) {
   assertBindingDeadline(deadlineAt);
   const file = fileFor(runtimeDir, harnessSessionId);
   const record = { schemaVersion: SCHEMA_VERSION, harnessSessionId, accSessionId, generation };
@@ -65,6 +65,9 @@ export async function storeSessionBinding({ runtimeDir, harnessSessionId, accSes
         { clientPid });
     }
     record.clientPid = clientPid;
+  }
+  if (typeof clientInstance === "string" && /^[A-Za-z0-9._-]{1,160}$/.test(clientInstance)) {
+    record.clientInstance = clientInstance;
   }
   // Runtime facts, kept separate from `generation`, which names the ACC session
   // generation and must not be overloaded with a runtime identity.
@@ -113,6 +116,9 @@ export async function loadSessionBinding({ runtimeDir, harnessSessionId }) {
   if (typeof record.clientName === "string" && record.clientName !== "") binding.clientName = record.clientName;
   if (typeof record.platform === "string") binding.platform = record.platform;
   if (isPid(record.clientPid)) binding.clientPid = record.clientPid;
+  if (typeof record.clientInstance === "string" && /^[A-Za-z0-9._-]{1,160}$/.test(record.clientInstance)) {
+    binding.clientInstance = record.clientInstance;
+  }
   return binding;
 }
 

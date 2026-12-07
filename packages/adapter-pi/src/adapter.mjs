@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, open, lstat, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, lstat, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultRunner, defineAdapter, projectContext, projectContextResult, resolveExecutable, runExecutable,
   versionOrder } from "@agents-can-communicate/adapter-sdk";
 import certification from "../certification.json" with { type: "json" };
+import { endpointName, findEndpointFiles, loopback, probeWake, readPrivateEndpoints, readSmallJson,
+  SESSION_ID, wakeIdentity } from "./endpoint-store.mjs";
 
 const CONTRACT = "pi-loopback-wake-v1";
 const TRANSPORT = "pi-loopback";
@@ -13,10 +15,7 @@ const LEASE_MS = 120_000;
 const PROFILE_DIR = "agents-can-communicate";
 const ENDPOINT_NAME = "acc-wake";
 const REF = /^pi_[a-f0-9]{32}$/;
-const SESSION_ID = /^[A-Za-z0-9-]{16,80}$/;
-const WAKE_URL = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/wake$/;
 const MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/;
-const MAX_BYTES = 8_192;
 
 const homeOf = context => context?.home ?? os.homedir();
 const profileOf = (home, env = {}) => typeof env.PI_CODING_AGENT_DIR === "string"
@@ -27,59 +26,22 @@ const runtimeEndpoints = runtimeDir => path.join(runtimeDir, "pi-native-endpoint
 const stableVersion = value => typeof value === "string" && versionOrder(value) !== null;
 
 function participantForSession(event) {
-  return typeof event?.sessionId === "string" && event.sessionId !== ""
-    ? `pi-${event.sessionId}` : null;
+  return SESSION_ID.test(event?.sessionId ?? "") ? `pi-${event.sessionId}` : null;
 }
 
-function privateStat(info, { directory = false } = {}) {
-  if (directory ? !info.isDirectory() : !info.isFile()) return false;
-  return typeof process.getuid !== "function"
-    || info.uid === process.getuid() && (info.mode & 0o077) === 0;
-}
-
-async function readEndpointJson(file, { privateFile = true } = {}) {
-  const readable = info => info.isFile() && (!privateFile || privateStat(info))
-    && info.size <= MAX_BYTES;
-  let handle;
-  try {
-    const info = await lstat(file);
-    if (!readable(info)) return null;
-    handle = await open(file, "r");
-    const opened = await handle.stat();
-    if (!readable(opened) || opened.dev !== info.dev || opened.ino !== info.ino) return null;
-    return JSON.parse(await handle.readFile("utf8"));
-  } catch {
-    return null;
-  } finally {
-    await handle?.close().catch(() => {});
-  }
-}
-
-function validWakeRecord(value, { sessionId, clientPid } = {}) {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    && value.version === 1 && typeof value.sessionId === "string" && value.sessionId !== ""
-    && (sessionId === undefined || value.sessionId === sessionId)
-    && Number.isInteger(value.pid) && value.pid > 0
-    && (clientPid === undefined || value.pid === clientPid)
-    && typeof value.cwd === "string" && path.isAbsolute(value.cwd)
-    && typeof value.url === "string" && typeof value.token === "string"
-    && value.token.length >= 32;
-}
-
-async function probeWake(record, { timeoutMs = 1_000 } = {}) {
-  if (!validWakeRecord(record)) return false;
-  const match = WAKE_URL.exec(record.url);
-  if (match === null || Number(match[1]) > 65535) return false;
-  try {
-    const response = await fetch(`http://127.0.0.1:${match[1]}/health`, { redirect: "error",
-      headers: { authorization: `Bearer ${record.token}` },
-      signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok) return false;
-    const health = await response.json();
-    return health?.version === 1 && health.sessionId === record.sessionId && health.pid === record.pid;
-  } catch {
-    return false;
-  }
+// The extension supplies an ephemeral launch credential through its child
+// environment, not the public address or the wake bearer token on disk.
+async function authorizeMcpSession({ launch, cwd, clientPid, env }) {
+  const key = typeof launch?.file === "string" && endpointName(launch.file);
+  if (!key || key.pid !== clientPid || !/^[a-f0-9]{64}$/.test(launch.credential ?? "")) return null;
+  const dir = endpointsHome(null, env);
+  const [entry] = await readPrivateEndpoints(dir, [path.join(dir, launch.file)]);
+  if (!entry || await realpath(entry.record.cwd) !== await realpath(cwd)) return null;
+  const authorized = await loopback(entry.record, "/mcp", { token: launch.credential });
+  return authorized?.status === 204 ? {
+    event: { sessionId: key.sessionId, cwd: entry.record.cwd }, clientPid,
+    participantId: participantForSession(key), instance: launch.file,
+  } : null;
 }
 
 const closed = (clientVersion, reasonCode) => ({ supported: false,
@@ -94,9 +56,7 @@ async function writeBoundEndpoint(runtimeDir, record) {
   const dir = runtimeEndpoints(runtimeDir);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const info = await lstat(dir);
-  if (!privateStat(info, { directory: true }) || info.isSymbolicLink()) {
-    throw new Error("invalid endpoint directory");
-  }
+  if (!info.isDirectory()) throw new Error("invalid endpoint directory");
   const file = path.join(dir, `${record.endpointId}.json`);
   const handle = await open(file, "wx", 0o600);
   try { await handle.writeFile(`${JSON.stringify(record)}\n`, "utf8"); }
@@ -105,9 +65,13 @@ async function writeBoundEndpoint(runtimeDir, record) {
 
 async function readBoundEndpoint(runtimeDir, endpointId) {
   if (typeof runtimeDir !== "string" || !path.isAbsolute(runtimeDir) || !REF.test(endpointId ?? "")) return null;
-  const record = await readEndpointJson(path.join(runtimeEndpoints(runtimeDir), `${endpointId}.json`));
-  return record?.endpointId === endpointId && record.protocolContract === CONTRACT
-    && validWakeRecord(record) && stableVersion(record.clientVersion) ? record : null;
+  const bound = await readSmallJson(path.join(runtimeEndpoints(runtimeDir), `${endpointId}.json`));
+  if (bound?.endpointId !== endpointId || bound.protocolContract !== CONTRACT
+    || !stableVersion(bound.clientVersion) || typeof bound.sourceFile !== "string"
+    || !path.isAbsolute(bound.sourceFile) || !/^[a-f0-9]{64}$/.test(bound.identity ?? "")) return null;
+  const [entry] = await readPrivateEndpoints(path.dirname(bound.sourceFile), [bound.sourceFile]);
+  return entry && wakeIdentity(entry.record.token) === bound.identity
+    ? { ...entry.record, endpointId, clientVersion: bound.clientVersion } : null;
 }
 
 async function readServingVersion(realExecutable, timeoutMs) {
@@ -140,39 +104,38 @@ export function planNativeActivation({ detection }) {
 
 export async function discoverNativeSessions({ env = process.env, timeoutMs = 1_000,
   context = null } = {}) {
-  const dir = endpointsHome(context ?? { home: os.homedir() }, env);
-  const info = await lstat(dir).catch(() => null);
-  if (info === null || !privateStat(info, { directory: true }) || info.isSymbolicLink()) return [];
-  let names;
-  try { names = await (await import("node:fs/promises")).readdir(dir); }
-  catch { return []; }
+  const dir = endpointsHome(context, env);
+  const stop = Date.now() + timeoutMs;
+  const files = await findEndpointFiles(dir);
+  const entries = await readPrivateEndpoints(dir, files, { timeoutMs: Math.max(1, stop - Date.now()) });
   const candidates = [];
-  for (const name of names.filter(item => /^[A-Za-z0-9-]{16,80}\.json$/.test(item)).slice(0, 128)) {
-    const record = await readEndpointJson(path.join(dir, name));
-    if (!validWakeRecord(record, { sessionId: name.slice(0, -5) })
-      || !await probeWake(record, { timeoutMs })) continue;
-    try { process.kill(record.pid, 0); }
-    catch (error) { if (error?.code !== "EPERM") continue; }
-    candidates.push({ sessionId: record.sessionId, cwd: record.cwd, clientPid: record.pid });
+  for (let i = 0; i < entries.length && Date.now() < stop; i += 8) {
+    const batch = await Promise.all(entries.slice(i, i + 8).map(async ({ file, record }) =>
+      await probeWake(record, Math.max(1, stop - Date.now())) ? {
+        sessionId: record.sessionId, cwd: record.cwd, clientPid: record.pid, instance: path.basename(file),
+      } : null));
+    candidates.push(...batch.filter(Boolean));
   }
   return candidates;
 }
 
 export async function bindNativeSession({ event, clientPid, clientVersion, runtimeDir,
-  env = process.env, now = Date.now, context = null } = {}) {
+  env = process.env, now = Date.now, timeoutMs = 1_500, context = null } = {}) {
   if (!Number.isInteger(clientPid) || clientPid <= 0) return closed(clientVersion, "client_process_unknown");
   if (!stableVersion(clientVersion)) return closed(clientVersion, "version_unavailable");
-  if (typeof event?.sessionId !== "string" || !SESSION_ID.test(event.sessionId)) {
-    return closed(clientVersion, "handshake_failed");
-  }
+  if (!SESSION_ID.test(event?.sessionId ?? "")) return closed(clientVersion, "handshake_failed");
   const dir = endpointsHome(context, env);
-  const info = await lstat(dir).catch(() => null);
-  if (info === null || !privateStat(info, { directory: true })) return closed(clientVersion, "handshake_failed");
-  const source = await readEndpointJson(path.join(dir, `${event.sessionId}.json`));
-  if (!validWakeRecord(source, { sessionId: event.sessionId, clientPid })
-    || source.cwd !== event.cwd || !await probeWake(source)) return closed(clientVersion, "handshake_failed");
-  const endpoint = { ...source, clientVersion, endpointId: `pi_${randomBytes(16).toString("hex")}`,
-    protocolContract: CONTRACT, leaseUntil: new Date(now() + LEASE_MS).toISOString() };
+  const stop = Date.now() + timeoutMs;
+  const files = await findEndpointFiles(dir, { sessionId: event.sessionId, pid: clientPid, limit: 8 });
+  const entries = await readPrivateEndpoints(dir, files, { timeoutMs: Math.max(1, stop - Date.now()) });
+  const matching = (await Promise.all(entries.map(async entry => entry.record.cwd === event.cwd
+    && Date.now() < stop && await probeWake(entry.record, Math.max(1, stop - Date.now()))
+    ? entry : null))).filter(Boolean);
+  if (matching.length !== 1) return closed(clientVersion, "handshake_failed");
+  const source = matching[0];
+  // The runtime record is a reference, never a second copy of the bearer token.
+  const endpoint = { sourceFile: source.file, identity: wakeIdentity(source.record.token),
+    clientVersion, endpointId: `pi_${randomBytes(16).toString("hex")}`, protocolContract: CONTRACT };
   try { await writeBoundEndpoint(runtimeDir, endpoint); }
   catch { return closed(clientVersion, "handshake_failed"); }
   return handshake(endpoint, now);
@@ -194,28 +157,28 @@ export async function offerMessage({ binding, message, runtimeDir, timeoutMs = 1
   const refused = safeErrorCode => ({ accepted: false, transport: TRANSPORT,
     clientVersion: binding?.clientVersion ?? null, safeErrorCode });
   if (!MESSAGE_ID.test(message?.messageId ?? "")) return refused("transport_rejected");
+  const stop = Date.now() + timeoutMs;
   const endpoint = await readBoundEndpoint(runtimeDir, binding?.opaqueEndpointRef);
-  if (endpoint === null || !await probeWake(endpoint, { timeoutMs })) return refused("recipient_unavailable");
-  try {
-    const response = await fetch(endpoint.url, { method: "POST", redirect: "error",
-      headers: { authorization: `Bearer ${endpoint.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ messageId: message.messageId }), signal: AbortSignal.timeout(timeoutMs) });
-    if (response.status !== 202) return refused(response.status === 401 ? "delivery_disabled" : "transport_rejected");
-    return { accepted: true, transport: TRANSPORT, clientVersion: endpoint.clientVersion };
-  } catch (error) {
-    return refused(error?.name === "TimeoutError" ? "transport_error" : "recipient_unavailable");
+  const remaining = () => Math.max(1, stop - Date.now());
+  if (endpoint === null || Date.now() >= stop || !await probeWake(endpoint, remaining())) {
+    return refused("recipient_unavailable");
   }
+  const response = await loopback(endpoint, "/wake", {
+    body: JSON.stringify({ messageId: message.messageId }), timeoutMs: remaining(),
+  });
+  if (response?.status !== 202) return refused(response?.status === 401 ? "delivery_disabled" : "transport_rejected");
+  return { accepted: true, transport: TRANSPORT, clientVersion: endpoint.clientVersion };
 }
 
 async function isInstalled(home, env = {}) {
   const target = pluginHome(home, env);
   if (!(await lstat(target).catch(() => null))?.isDirectory()) return false;
-  const manifest = await readEndpointJson(path.join(target, "package.json"), { privateFile: false });
+  const manifest = await readSmallJson(path.join(target, "package.json"));
   return manifest?.name === "agents-can-communicate-pi";
 }
 
 const extensionBundle = fileURLToPath(new URL("../extension/", import.meta.url));
-const extensionTarget = (home, env = {}) => pluginHome(home, env);
+const endpointModule = fileURLToPath(new URL("./endpoint-store.mjs", import.meta.url));
 
 async function detectPi({ home, env = process.env }) {
   const pathEnv = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
@@ -232,9 +195,9 @@ async function detectPi({ home, env = process.env }) {
     diagnostics: ["Pi executable found", `Pi wake extension: ${await isInstalled(home, env) ? "installed" : "not installed"}`] };
 }
 
-function planInstall({ home, env = process.env }) { return [{ path: extensionTarget(home, env), kind: "tree" }]; }
+function planInstall({ home, env = process.env }) { return [{ path: pluginHome(home, env), kind: "tree" }]; }
 async function install({ home, env = process.env, runner = defaultRunner(), dataHome }) {
-  const target = extensionTarget(home, env);
+  const target = pluginHome(home, env);
   await mkdir(path.dirname(target), { recursive: true });
   const existing = await lstat(target).catch(() => null);
   if (existing && !await isInstalled(home, env)) {
@@ -243,12 +206,13 @@ async function install({ home, env = process.env, runner = defaultRunner(), data
   const { cp } = await import("node:fs/promises");
   await rm(target, { recursive: true, force: true });
   await cp(extensionBundle, target, { recursive: true });
-  const launcher = { command: process.execPath, entry: path.join(path.dirname(runner), "acc-mcp.mjs"), dataHome };
+  const launcher = { command: process.execPath, entry: path.join(path.dirname(runner), "acc-mcp.mjs"),
+    endpointModule, dataHome };
   await writeFile(path.join(target, "launcher.json"), `${JSON.stringify(launcher)}\n`);
   return { ok: true, changes: [target], diagnostics: ["Pi wake extension installed; reload open Pi sessions"] };
 }
 async function uninstall({ home, env = process.env, keep = [] }) {
-  const target = extensionTarget(home, env);
+  const target = pluginHome(home, env);
   if (keep.some(item => item === target || target.startsWith(`${item}${path.sep}`))) {
     return { ok: true, changes: [], diagnostics: [`kept modified Pi extension tree: ${target}`] };
   }
@@ -267,6 +231,7 @@ export function createPiAdapter() {
       knownBad: [], activationKinds: ["native-service"], policySource: "installation-record", offerKind: "wake" },
     deliveryFallback: { diagnostic: "Pi live delivery uses its local ACC wake extension; durable ACC inbox remains available" },
     participantForSession,
+    authorizeMcpSession,
     startSession: async () => ({ ok: true, changes: [], diagnostics: [] }),
     endSession: async () => ({ ok: true, changes: [], diagnostics: [] }),
     guardWrite: async () => ({ ok: true, changes: [], diagnostics: [] }),

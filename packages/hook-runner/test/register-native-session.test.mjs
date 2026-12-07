@@ -92,6 +92,26 @@ test("a chat that already has a session is left alone", async t => {
   assert.ok(once.sessionId);
 });
 
+test("an opted-in adapter resolves only its exact native generation across launches", async t => {
+  const h = await setup(t);
+  const hosted = daemonHosted(h.binds);
+  const participantId = "shared_thread";
+  hosted.participantForSession = () => participantId;
+  hosted.authorizeMcpSession = async ({ launch, cwd }) => ({
+    participantId, instance: launch.instance, event: { sessionId: "thread-1", cwd },
+  });
+  const event = { sessionId: "thread-1", cwd: h.root, instance: "launch-1" };
+  const register = overrides => h.register({ adapters: { hosted }, event, ...overrides });
+  const discovered = await register({});
+  assert.equal(discovered.registered, true);
+  for (const instance of ["launch-1", "launch-2", "launch-2"]) {
+    const result = await register({ mcpLaunch: { instance } });
+    assert.equal(result.sessionId, discovered.sessionId);
+    assert.equal(result.generation, discovered.generation);
+  }
+  assert.equal(h.binds.length, 2, "a different launch must refresh the delivery binding");
+});
+
 test("the caller's own participant name never names the chat", async t => {
   const h = await setup(t);
   const registered = await h.register({ env: { HOME: "/Users/someone", ACC_PARTICIPANT: "reviewer" } });

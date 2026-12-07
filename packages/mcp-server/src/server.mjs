@@ -23,6 +23,19 @@ const HEARTBEAT_CADENCE_MS = 60_000;
  * session instead of creating a second participant.
  */
 async function resolveSession(context, { forFinish = false } = {}) {
+  // An adapter-owned launch never consults the generic, name-keyed MCP binding.
+  if (typeof context.resolveNativeOwner === "function") {
+    const owner = await context.resolveNativeOwner();
+    if (!owner || owner.participantId !== context.participantId || owner.workspaceId !== context.workspaceId) {
+      throw new AccError(EXIT.CONFLICT, "native session ownership could not be verified");
+    }
+    const { sessionId, generation, workspaceId } = owner;
+    if (forFinish) {
+      const current = await context.service.locateSession(sessionId, workspaceId);
+      if (current?.record.generation === generation) return current.record;
+    }
+    return context.service.heartbeatSession({ sessionId, generation, workspaceId });
+  }
   const key = `mcp:${context.participantId}:${context.workspaceId}`;
   const existing = await loadSessionBinding({ runtimeDir: context.runtimeDir,
     harnessSessionId: key });
@@ -42,36 +55,6 @@ async function resolveSession(context, { forFinish = false } = {}) {
       // The recorded generation is gone. Clearing before reopening keeps the
       // failure visible instead of silently accumulating bindings.
       await clearSessionBinding({ runtimeDir: context.runtimeDir, harnessSessionId: key });
-    }
-  }
-  // A Pi MCP server shares the native Pi participant. When discovery has already
-  // registered that live Pi session, bind MCP ownership to the same generation
-  // instead of opening a second participant with the same address.
-  if (context.participantId.startsWith("pi-")) {
-    const live = await context.service.listLiveSessions({ participantId: context.participantId,
-      workspaceId: context.workspaceId });
-    const bindings = await context.service.listDeliveryBindings({ participantId: context.participantId,
-      now: new Date().toISOString() });
-    const nativeBindingKeys = new Set(bindings.filter(binding => binding.adapterId === "pi")
-      .map(binding => `${binding.sessionId}:${binding.generation}`));
-    const native = [];
-    for (const candidate of live) {
-      const located = await context.service.locateSession(candidate.sessionId);
-      const isPiSession = located?.record.harness === "pi"
-        || located?.record.harness === "mcp"
-          && nativeBindingKeys.has(`${candidate.sessionId}:${candidate.generation}`);
-      if (located?.record.generation === candidate.generation
-        && located.record.participantId === context.participantId
-        && isPiSession && located.record.state === "open") {
-        native.push(located.record);
-      }
-    }
-    if (native.length === 1) {
-      const record = native[0];
-      await storeSessionBinding({ runtimeDir: context.runtimeDir, harnessSessionId: key,
-        accSessionId: record.sessionId, generation: record.generation });
-      return context.service.heartbeatSession({ sessionId: record.sessionId,
-        generation: record.generation, workspaceId: context.workspaceId });
     }
   }
   const session = await context.service.openSession({
@@ -142,10 +125,6 @@ function obligationFor(kind, explicit, addressed) {
  * agreeing to it.
  */
 async function callTool(name, args, context) {
-  if (context.participantId.startsWith("pi-")
-    && typeof context.registerNativeSessions === "function") {
-    await Promise.resolve().then(() => context.registerNativeSessions()).catch(() => null);
-  }
   const session = await resolveSession(context, { forFinish: name === "acc_finish" });
   const owner = { sessionId: session.sessionId, generation: session.generation,
     workspaceId: context.workspaceId, descriptor: context.descriptor };

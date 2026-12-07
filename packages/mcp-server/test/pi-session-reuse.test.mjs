@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -29,77 +29,45 @@ async function runtime(t) {
   return dir;
 }
 
-const nativeRecord = (participantId, sessionId, harness = "pi") => ({ sessionId, generation: "generation_pi_native",
-  participantId, harness, state: "open" });
+const owner = { participantId: "pi-session-123456789", workspaceId: "workspace_pi",
+  sessionId: "session_pi_native", generation: "generation_pi_native" };
 
-test("Pi MCP attaches to the one live native Pi generation without opening another session", async t => {
-  const runtimeDir = await runtime(t);
-  const record = nativeRecord("pi-pi-session", "session_pi_native", "mcp");
-  let opens = 0;
-  let heartbeats = 0;
-  const context = { participantId: record.participantId, workspaceId: "workspace_pi",
-    runtimeDir, descriptor: {}, registerNativeSessions: async () => [],
-    service: {
-      listLiveSessions: async () => [{ sessionId: record.sessionId, generation: record.generation }],
-      listDeliveryBindings: async () => [{ sessionId: record.sessionId, generation: record.generation,
-        adapterId: "pi" }],
-      locateSession: async () => ({ record }),
-      heartbeatSession: async () => { heartbeats += 1; return record; },
-      openSession: async () => { opens += 1; throw new Error("duplicate open"); },
-      collectStatus: async () => ({ participants: [record.participantId] }),
-    } };
+function piContext(t, runtimeDir, resolveNativeOwner) {
+  const heartbeat = t.mock.fn(async input => ({ ...owner, ...input, state: "open" }));
+  const open = t.mock.fn(async () => { throw new Error("must not create a generic session"); });
+  const locate = t.mock.fn(async () => { throw new Error("must not look up a name-keyed session"); });
+  return { heartbeat, open, locate,
+    context: { participantId: owner.participantId, workspaceId: owner.workspaceId,
+      runtimeDir, descriptor: {}, resolveNativeOwner,
+      service: { heartbeatSession: heartbeat, openSession: open, locateSession: locate,
+        collectStatus: async () => ({ participants: [owner.participantId] }) } } };
+}
 
-  const response = await callStatus(context);
-  assert.equal(response.result.structuredContent.participants[0], record.participantId);
-  assert.equal(opens, 0);
-  assert.equal(heartbeats, 1);
-
-  await callStatus(context);
-  assert.equal(opens, 0, "the persisted MCP binding must reuse the same generation on restart");
-  assert.equal(heartbeats, 2);
+test("adapter-owned MCP calls heartbeat only the generation returned by the ownership verifier", async t => {
+  const verified = t.mock.fn(async () => owner);
+  const f = piContext(t, await runtime(t), verified);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await callStatus(f.context);
+    assert.deepEqual(response.result.structuredContent.participants, [owner.participantId]);
+  }
+  assert.equal(verified.mock.callCount(), 2, "the next connection must verify ownership again");
+  assert.equal(f.open.mock.callCount(), 0);
+  assert.equal(f.locate.mock.callCount(), 0);
+  assert.deepEqual(f.heartbeat.mock.calls[0].arguments[0], {
+    sessionId: owner.sessionId, generation: owner.generation, workspaceId: owner.workspaceId,
+  });
 });
 
-test("Pi MCP refuses ambiguous native identity and never adopts an unrelated MCP generation", async t => {
+test("adapter-owned MCP calls fail closed without an exact workspace and participant match", async t => {
   const runtimeDir = await runtime(t);
-  const first = nativeRecord("pi-pi-session", "session_pi_first");
-  const second = { ...first, sessionId: "session_pi_second", generation: "generation_pi_second" };
-  let opens = 0;
-  let heartbeats = 0;
-  const context = { participantId: first.participantId, workspaceId: "workspace_pi",
-    runtimeDir, descriptor: {}, registerNativeSessions: async () => [],
-    service: {
-      listLiveSessions: async () => [first, second].map(record => ({
-        sessionId: record.sessionId, generation: record.generation })),
-      listDeliveryBindings: async () => [first, second].map(record => ({
-        sessionId: record.sessionId, generation: record.generation, adapterId: "pi" })),
-      locateSession: async sessionId => ({ record: sessionId === first.sessionId ? first : second }),
-      heartbeatSession: async () => { heartbeats += 1; return first; },
-      openSession: async () => { opens += 1; throw new Error("duplicate participant"); },
-      collectStatus: async () => ({}),
-    } };
-
-  const response = await callStatus(context);
-  assert.equal(response.result.isError, true);
-  assert.equal(opens, 1, "multiple native generations must not be selected implicitly");
-  assert.equal(heartbeats, 0);
-});
-
-test("a pre-existing MCP generation is not mistaken for a native Pi session", async t => {
-  const runtimeDir = await runtime(t);
-  const record = { ...nativeRecord("pi-pi-session", "session_mcp_old"), harness: "mcp" };
-  let opens = 0;
-  const context = { participantId: record.participantId, workspaceId: "workspace_pi",
-    runtimeDir, descriptor: {}, registerNativeSessions: async () => [],
-    service: {
-      listLiveSessions: async () => [{ sessionId: record.sessionId, generation: record.generation }],
-      listDeliveryBindings: async () => [],
-      locateSession: async () => ({ record }),
-      heartbeatSession: async () => { throw new Error("must not rebind MCP generation"); },
-      openSession: async () => { opens += 1; throw new Error("duplicate participant"); },
-      collectStatus: async () => ({}),
-    } };
-
-  const response = await callStatus(context);
-  assert.equal(response.result.isError, true);
-  assert.equal(opens, 1);
+  for (const result of [null, { ...owner, workspaceId: "workspace_other" },
+    { ...owner, participantId: "other" }]) {
+    const f = piContext(t, runtimeDir, async () => result);
+    const response = await callStatus(f.context);
+    assert.equal(response.result.isError, true);
+    assert.match(response.result.content[0].text, /ownership could not be verified/);
+    assert.equal(f.heartbeat.mock.callCount(), 0);
+    assert.equal(f.open.mock.callCount(), 0);
+    assert.equal(f.locate.mock.callCount(), 0);
+  }
 });
