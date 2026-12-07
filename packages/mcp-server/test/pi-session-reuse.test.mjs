@@ -5,6 +5,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { PROTOCOL_VERSION, serve } from "../src/server.mjs";
+import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
 
 async function callStatus(context) {
   const input = new PassThrough();
@@ -24,7 +25,7 @@ async function callStatus(context) {
 
 async function runtime(t) {
   const dir = await mkdtemp(path.join(tmpdir(), "acc-pi-mcp-reuse-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => removeFixture(dir));
   return dir;
 }
 

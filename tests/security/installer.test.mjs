@@ -160,7 +160,7 @@ test("install and uninstall restore a foreign JSON config byte for byte", async 
  */
 async function claudeHome(t) {
   const home = await realpath(await mkdtemp(path.join(tmpdir(), "acc-sec-claude-")));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(() => removeFixture(home));
   const context = clientContext(home);
   const settings = path.join(context.configDir, "settings.json");
   const adapter = ALL_ADAPTERS().find(item => item.id === "claude_code");

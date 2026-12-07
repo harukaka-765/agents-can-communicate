@@ -92,7 +92,7 @@ test("concurrent immutable conflicts retain only the published bytes", async t =
 test("publication rejects a symlinked destination directory", async t => {
   const { root, records, options } = await fixture(t);
   const outside = await realpath(await mkdtemp(path.join(tmpdir(), "acc-outside-")));
-  t.after(() => rm(outside, { recursive: true, force: true }));
+  t.after(() => removeFixture(outside));
   await rm(records, { recursive: true });
   await symlink(outside, records);
 
@@ -106,7 +106,7 @@ test("publication rejects a symlinked destination directory", async t => {
 test("publication rejects a destination outside the managed root", async t => {
   const { root, options } = await fixture(t);
   const outside = await realpath(await mkdtemp(path.join(tmpdir(), "acc-outside-")));
-  t.after(() => rm(outside, { recursive: true, force: true }));
+  t.after(() => removeFixture(outside));
 
   await assert.rejects(publishAtomic(path.join(outside, "escaped.json"), bytes("x"), options),
     error => error.code === EXIT.DATA);
@@ -120,7 +120,7 @@ test("publication rejects a destination outside the managed root", async t => {
 test("a refused publication leaves no directory creation running", async t => {
   const { root, options } = await fixture(t);
   const outside = await realpath(await mkdtemp(path.join(tmpdir(), "acc-outside-")));
-  t.after(() => rm(outside, { recursive: true, force: true }));
+  t.after(() => removeFixture(outside));
 
   await assert.rejects(publishAtomic(path.join(outside, "escaped.json"), bytes("x"), options),
     error => error.code === EXIT.DATA);

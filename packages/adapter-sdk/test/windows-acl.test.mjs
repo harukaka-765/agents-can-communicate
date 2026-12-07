@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { otherWindowsWriters, readWindowsAcls, windowsPrincipal } from "../src/windows-acl.mjs";
+import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
 
 const USER = "S-1-5-21-1-2-3-1001";
 const SYSTEM = "S-1-5-18";
@@ -107,7 +108,7 @@ test("Windows reads a real access list and sees a write grant to Users", {
   const os = await import("node:os");
   const path = await import("node:path");
   const dir = await mkdtemp(path.join(os.tmpdir(), "acc-acl-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => removeFixture(dir));
   const icacls = (...args) => promisify(execFile)("icacls.exe", [dir, ...args]);
   const first = await readWindowsAcls([dir]);
   assert.match(first.user ?? "", /^S-1-5-21-/);

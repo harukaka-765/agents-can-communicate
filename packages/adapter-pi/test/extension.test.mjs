@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { createPiAdapter, discoverNativeSessions } from "../src/adapter.mjs";
+import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
 
 test("the Pi extension publishes a discoverable endpoint and removes it on shutdown", async t => {
   const profile = await mkdtemp(path.join(tmpdir(), "acc-pi-extension-"));
@@ -16,7 +17,7 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
     if (oldProfile === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = oldProfile;
     try { await handlers.get("session_shutdown")?.(); }
-    finally { await rm(profile, { recursive: true, force: true, maxRetries: 5 }); }
+    finally { await removeFixture(profile); }
   });
   const dataHome = path.join(profile, "acc-data");
   const install = await createPiAdapter().install({ home: profile, dataHome });

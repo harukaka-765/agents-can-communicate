@@ -8,6 +8,7 @@ import { recordInstall } from "@agents-can-communicate/installer";
 
 import { participantFor, registerDiscoveredSessions, registerNativeSession, runHook }
   from "../src/runner.mjs";
+import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
 
 const platform = `${process.platform}-${process.arch}`;
 // A live process, so presence reads the session as alive: the test's own.
@@ -38,8 +39,8 @@ function daemonHosted(binds) {
 async function setup(t) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "acc-register-")));
   const dataHome = await realpath(await mkdtemp(path.join(tmpdir(), "acc-register-data-")));
-  t.after(() => Promise.all([rm(root, { recursive: true, force: true }),
-    rm(dataHome, { recursive: true, force: true })]));
+  t.after(() => Promise.all([removeFixture(root),
+    removeFixture(dataHome)]));
   await recordInstall({ dataHome, adapterId: "hosted", version: "1.0.0", artifacts: [],
     deliveryPolicy: "actionable" });
   const binds = [];

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createPiAdapter } from "../src/adapter.mjs";
+import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
 
 const adapter = createPiAdapter();
 
@@ -28,7 +29,7 @@ test("Pi native binding requires matching session, cwd, pid and authenticated lo
   await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
   await chmod(endpointDir, 0o700).catch(() => {});
   await chmod(runtimeDir, 0o700).catch(() => {});
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => removeFixture(root));
 
   const sessionId = "pi-session-native-123456";
   const cwd = path.resolve(root);
@@ -81,7 +82,7 @@ test("Pi discovery rejects an endpoint with a non-loopback URL and keeps offline
   const endpointDir = path.join(home, ".pi", "agent", "acc-wake");
   await mkdir(endpointDir, { recursive: true, mode: 0o700 });
   await chmod(endpointDir, 0o700).catch(() => {});
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => removeFixture(root));
   const sessionId = "pi-session-offline-123456";
   const record = { version: 1, sessionId, pid: process.pid, cwd: path.resolve(root),
     url: "http://example.com:1234/wake", token: randomBytes(32).toString("hex") };
