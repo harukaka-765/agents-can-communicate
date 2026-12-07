@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { storeSessionBinding } from "@agents-can-communicate/adapter-sdk";
 import { recordInstall } from "@agents-can-communicate/installer";
 
 import { participantFor, registerDiscoveredSessions, registerNativeSession, runHook }
@@ -106,10 +107,12 @@ test("an opted-in adapter resolves only its exact native generation across launc
   const register = overrides => h.register({ adapters: { hosted }, event, ...overrides });
   const discovered = await register({});
   assert.equal(discovered.registered, true);
+  assert.equal(discovered.ownerToken, "launch-1");
   for (const [index, instance] of ["launch-1", "launch-2", "launch-2"].entries()) {
     const result = await register({ mcpLaunch: { instance } });
     assert.equal(result.sessionId, discovered.sessionId);
     assert.equal(result.generation, discovered.generation);
+    assert.equal(result.ownerToken, instance);
     assert.equal(h.binds.length, index + 2, "retry a missing binding or refresh it after a new launch");
     assert.equal(h.binds.at(-1).clientPid, DAEMON);
   }
@@ -124,8 +127,9 @@ test("a relinquished Pi launch does not block another live process from resuming
     instance: launch.instance, event: { sessionId: "thread-1", cwd: target.cwd } });
   let previousOwnerActive = true;
   hosted.isMcpSessionOwnerActive = async () => previousOwnerActive;
-  const prior = await h.register({ mcpLaunch: { instance: "launch-before-switch" },
+  const startPrior = () => h.register({ mcpLaunch: { instance: "launch-before-switch" },
     event: { sessionId: "thread-1", cwd: h.root }, clientPid: DAEMON });
+  const prior = await startPrior();
   assert.equal(prior.registered, true);
 
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
@@ -134,14 +138,27 @@ test("a relinquished Pi launch does not block another live process from resuming
     child.once("error", reject);
   });
   t.after(() => child.kill());
-  const resume = () => h.register({ mcpLaunch: { instance: "launch-after-resume" },
-    event: { sessionId: "thread-1", cwd: h.root }, clientPid: child.pid });
+  const resume = (clientPid = child.pid) => h.register({ mcpLaunch: { instance: "launch-after-resume" },
+    event: { sessionId: "thread-1", cwd: h.root }, clientPid });
+  assert.deepEqual(await resume(DAEMON), { registered: false, reason: "owner_still_running" });
   assert.deepEqual(await resume(), { registered: false, reason: "owner_still_running" });
   previousOwnerActive = false; // Pi switched sessions and revoked the prior launch record.
   const resumed = await resume();
   assert.equal(resumed.registered, true);
   assert.equal(resumed.sessionId, prior.sessionId);
   assert.equal(resumed.generation, prior.generation);
+  assert.equal(resumed.ownerToken, "launch-after-resume");
+
+  // Model a crash after publishing the session's new owner and before
+  // replacing the binding. Its older bytes must not authorize another switch.
+  previousOwnerActive = true;
+  await storeSessionBinding({ runtimeDir: path.join(h.dataHome, "acc", "workspaces", prior.workspaceId),
+    harnessSessionId: "native:hosted:thread-1", accSessionId: prior.sessionId, generation: prior.generation,
+    clientInstance: prior.ownerToken, clientPid: DAEMON });
+  assert.deepEqual(await startPrior(), { registered: false, reason: "owner_still_running" });
+  const retried = await resume();
+  assert.equal(retried.sessionId, prior.sessionId);
+  assert.equal(retried.ownerToken, resumed.ownerToken);
 });
 
 test("the caller's own participant name never names the chat", async t => {
