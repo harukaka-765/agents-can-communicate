@@ -1023,15 +1023,18 @@ export async function registerNativeSession({ adapterId, adapters, event: target
     if (adapter === undefined || !Number.isInteger(clientPid) || clientPid <= 0) return skipped("unsupported");
     const shared = typeof adapter.authorizeMcpSession === "function";
     if (mcpLaunch !== undefined && !shared) return skipped("unsupported");
-    const owner = mcpLaunch === undefined ? null : await adapter.authorizeMcpSession({
-      launch: mcpLaunch, cwd: target?.cwd, clientPid, env });
-    if (mcpLaunch !== undefined && !owner) return skipped("unauthorized");
+    const resolvedDataHome = dataHome ?? platformDataHome({ env });
+    const owner = shared ? await adapter.authorizeMcpSession({
+      launch: mcpLaunch, target, clientPid, dataHome: resolvedDataHome,
+      timeoutMs: Math.max(1, Math.min(1_500, deadline - Date.now())) }) : null;
+    if (shared && !owner) return skipped("unauthorized");
     assertHookBudget(deadline);
-    const event = normalizedEvent({ kind: "sessionStart", sessionId: owner?.event.sessionId ?? target?.sessionId,
+    const normalized = normalizedEvent({ kind: "sessionStart", sessionId: owner?.event.sessionId ?? target?.sessionId,
       cwd: owner?.event.cwd ?? target?.cwd });
-    const clientInstance = shared ? owner?.instance ?? target?.instance : undefined;
+    const event = owner ? { ...owner.event, ...normalized } : normalized;
+    const clientInstance = owner?.instance;
     const participantId = shared ? adapter.participantForSession?.(event) : null;
-    if (shared && (participantId == null || owner && owner.participantId !== participantId)) {
+    if (shared && (participantId == null || owner.participantId !== participantId)) {
       return skipped("unauthorized");
     }
     const bindingKey = shared ? `native:${adapterId}:${event.sessionId}` : event.sessionId;
@@ -1071,7 +1074,7 @@ export async function registerNativeSession({ adapterId, adapters, event: target
           }
           // Do not reopen an explicitly finished session on a tool retry from
           // this launch. A genuine fresh launch can allocate a new generation.
-          return owner === null ? skipped("known") : {
+          return mcpLaunch === undefined ? skipped("known") : {
             registered: true, sessionId: record.sessionId, generation: record.generation,
             participantId, workspaceId: context.descriptor.id,
           };
@@ -1142,7 +1145,8 @@ export async function registerDiscoveredSessions({ adapters, loadAdapters, works
     for (const candidate of Array.isArray(found) ? found : []) {
       if (remaining() === 0) return registered;
       const result = await registerNativeSession({ adapterId: adapter.id, adapters: registry,
-        event: { sessionId: candidate?.sessionId, cwd: candidate?.cwd, instance: candidate?.instance },
+        event: { sessionId: candidate?.sessionId, cwd: candidate?.cwd,
+          instance: candidate?.instance, wakeDir: candidate?.wakeDir },
         clientPid: candidate?.clientPid,
         workspaceId, dataHome, env, budgetMs: remaining(),
         ...(runtime ? { runtime } : {}), ...(probeClientVersion ? { probeClientVersion } : {}),

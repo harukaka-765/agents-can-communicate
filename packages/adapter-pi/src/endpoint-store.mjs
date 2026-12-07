@@ -9,32 +9,27 @@ import { openRegularNoFollow, readWindowsAcls } from "@agents-can-communicate/ad
 const run = promisify(execFile);
 const SECURE_NEW_DIR = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$p = $env:ACC_PI_NEW_DIR
-$item = Get-Item -LiteralPath $p -Force
-if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'not a regular directory' }
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl = Get-Acl -LiteralPath $p
-$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-$trusted = @($user.Value, 'S-1-5-18', 'S-1-5-32-544')
-if ($owner -notin $trusted -or
-    (Get-ChildItem -LiteralPath $p -Force | Select-Object -First 1)) { throw 'not a new owned directory' }
-# Hosted Windows can create directories owned by its Administrators group.
-# Preserve the owner, remove the old access rules and stop ACL inheritance.
+$acl = New-Object System.Security.AccessControl.DirectorySecurity
 $acl.SetAccessRuleProtection($true, $false)
-foreach ($rule in $acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])) {
-  $acl.RemoveAccessRuleSpecific($rule)
-}
 foreach ($sid in @($user, [System.Security.Principal.SecurityIdentifier]'S-1-5-18', [System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')) {
   $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
   $acl.AddAccessRule($rule)
 }
-Set-Acl -LiteralPath $p -AclObject $acl`;
+[void][IO.Directory]::CreateDirectory($env:ACC_PI_NEW_DIR, $acl)`;
 
-async function createWakeDirectory(dir) {
-  try { await mkdir(dir, { mode: 0o700 }); }
-  catch (error) { if (error.code === "EEXIST") return; throw error; }
-  if (process.platform !== "win32") return;
-  // Only modify the ACL of the empty directory created by this invocation.
+async function createPrivateDirectory(dir) {
+  const parent = await infoFor(path.dirname(dir));
+  if (!parent?.isDirectory()) throw new Error("invalid private directory parent");
+  if (process.platform !== "win32") {
+    try { await mkdir(dir, { mode: 0o700 }); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    return;
+  }
+  if (await infoFor(dir)) return;
+  // Windows PowerShell's .NET Framework overload applies the descriptor at
+  // creation. Existing directories retain their original ACL, even if two
+  // launches race. The caller separately verifies the directory and file.
   const root = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
   const shell = path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"));
@@ -83,7 +78,7 @@ const infoFor = file => lstat(file, { bigint: true }).catch(() => null);
 
 export async function writePrivateEndpoint(file, record) {
   const dir = path.dirname(file);
-  await createWakeDirectory(dir);
+  await createPrivateDirectory(dir);
   const directory = await infoFor(dir);
   if (!directory?.isDirectory()) throw new Error("invalid wake directory");
   const handle = await open(file, "wx", 0o600);
@@ -94,18 +89,19 @@ export async function writePrivateEndpoint(file, record) {
     }
   };
   try {
-    // Verify the empty file's inherited DACL before putting a secret in it.
-    if ((await privateEntries(dir, [file], 5_000)).length === 0
-      || !sameFile(directory, await infoFor(dir)) || !sameFile(created, await infoFor(file))) {
-      throw new Error("wake file is not private");
-    }
-    await handle.writeFile(`${JSON.stringify(record)}\n`);
+    try {
+      // Verify the empty file's inherited DACL before putting a secret in it.
+      if ((await privateEntries(dir, [file], 5_000)).length === 0
+        || !sameFile(directory, await infoFor(dir)) || !sameFile(created, await infoFor(file))) {
+        throw new Error("record is not private");
+      }
+      await handle.writeFile(`${JSON.stringify(record)}\n`);
+    } finally { await handle.close(); }
     return dispose;
   } catch (error) {
-    await handle.close();
     await dispose();
     throw error;
-  } finally { await handle.close(); }
+  }
 }
 
 function alive(pid) {
@@ -148,7 +144,7 @@ export async function readSmallJson(file, expected) {
   finally { await handle?.close().catch(() => {}); }
 }
 
-export async function readPrivateEndpoints(dir, files, { timeoutMs = 1_500 } = {}) {
+export async function readPrivateRecords(dir, files, { timeoutMs = 1_500 } = {}) {
   if (files.length === 0) return [];
   const directory = await infoFor(dir);
   if (!directory?.isDirectory()) return [];
@@ -159,9 +155,36 @@ export async function readPrivateEndpoints(dir, files, { timeoutMs = 1_500 } = {
     const key = path.dirname(file) === dir && endpointName(path.basename(file));
     const record = key && await readSmallJson(file, names.get(file));
     return record?.version === 1 && record.sessionId === key.sessionId && record.pid === key.pid
-      && typeof record.cwd === "string" && path.isAbsolute(record.cwd)
-      && TOKEN.test(record.token ?? "") && WAKE_URL.test(record.url ?? "") ? { file, record } : null;
+      && typeof record.cwd === "string" && path.isAbsolute(record.cwd) ? { file, record } : null;
   }))).filter(Boolean);
+}
+
+export async function readPrivateEndpoints(dir, files, options) {
+  return (await readPrivateRecords(dir, files, options)).filter(({ record }) =>
+    TOKEN.test(record.token ?? "") && WAKE_URL.test(record.url ?? ""));
+}
+
+const ownersRoot = dataHome => path.join(dataHome, "acc", "pi-session-owners");
+
+export async function publishSessionOwner({ dataHome, file, sessionId, pid, cwd, wakeDir, credential }) {
+  if (!path.isAbsolute(dataHome) || !TOKEN.test(credential) || !path.isAbsolute(wakeDir)) {
+    throw new Error("invalid Pi owner registration");
+  }
+  const key = endpointName(file);
+  if (key?.sessionId !== sessionId || key.pid !== pid) throw new Error("invalid Pi launch identity");
+  const dir = ownersRoot(dataHome);
+  await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
+  return writePrivateEndpoint(path.join(dir, file), { version: 1, sessionId, pid, cwd,
+    wakeDir, credentialHash: wakeIdentity(credential) });
+}
+
+export async function readSessionOwner(dataHome, file, timeoutMs) {
+  if (!dataHome || !path.isAbsolute(dataHome) || !endpointName(file)) return null;
+  const dir = ownersRoot(dataHome);
+  const [entry] = await readPrivateRecords(dir, [path.join(dir, file)], { timeoutMs });
+  const record = entry?.record;
+  return record && TOKEN.test(record.credentialHash ?? "") && typeof record.wakeDir === "string"
+    && path.isAbsolute(record.wakeDir) ? record : null;
 }
 
 // A dedicated node:http agent without proxyEnv is independent of fetch's

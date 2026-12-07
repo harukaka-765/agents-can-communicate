@@ -97,8 +97,9 @@ test("an opted-in adapter resolves only its exact native generation across launc
   const hosted = daemonHosted(h.binds);
   const participantId = "shared_thread";
   hosted.participantForSession = () => participantId;
-  hosted.authorizeMcpSession = async ({ launch, cwd }) => ({
-    participantId, instance: launch.instance, event: { sessionId: "thread-1", cwd },
+  hosted.authorizeMcpSession = async ({ launch, target }) => ({
+    participantId, instance: launch?.instance ?? target.instance,
+    event: { sessionId: "thread-1", cwd: target.cwd },
   });
   const event = { sessionId: "thread-1", cwd: h.root, instance: "launch-1" };
   const register = overrides => h.register({ adapters: { hosted }, event, ...overrides });

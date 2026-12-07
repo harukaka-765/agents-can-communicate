@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -54,20 +54,28 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   const file = path.join(profile, "acc-wake", launch.file);
   const endpoint = JSON.parse(await readFile(file, "utf8"));
   assert.notEqual(launch.credential, endpoint.token);
-  const authorized = await createPiAdapter().authorizeMcpSession({ launch, cwd: project,
-    clientPid, env: mcp.env });
-  assert.equal(authorized?.event.sessionId, sessionId);
-  assert.deepEqual(await discoverNativeSessions(), [{ sessionId, cwd: project, clientPid, instance: launch.file }]);
+  const checkOwner = (supplied, overrides = {}) => createPiAdapter().authorizeMcpSession({
+    launch: supplied, target: { cwd: project }, clientPid, dataHome, ...overrides,
+  });
+  assert.equal((await checkOwner(launch))?.event.sessionId, sessionId);
+  assert.equal(await checkOwner({ ...launch, credential: "0".repeat(64) }), null);
+  assert.equal(await checkOwner(launch, { dataHome: path.join(profile, "another-store") }), null);
+  assert.equal(await checkOwner(launch, { clientPid: clientPid + 1 }), null);
+  assert.deepEqual(await discoverNativeSessions(), [{ sessionId, cwd: project, clientPid,
+    instance: launch.file, wakeDir: path.dirname(file) }]);
 
-  const child = promisify(execFile)(mcp.command, mcp.args, { cwd: mcp.cwd, timeout: 12_000,
-    env: { ...process.env, ...mcp.env, ACC_MCP_WORKSPACE: project, ACC_NO_UPDATE_CHECK: "1" } });
-  child.child.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-    name: "acc_status", arguments: {}, _meta: {
-      "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-      "io.modelcontextprotocol/clientCapabilities": {},
-    },
-  } })}\n`);
-  const status = JSON.parse((await child).stdout).result;
+  const mcpCall = async (name, args = {}, extra = {}) => {
+    const child = promisify(execFile)(mcp.command, mcp.args, { cwd: mcp.cwd, timeout: 12_000,
+      env: { ...process.env, ...mcp.env, ACC_MCP_WORKSPACE: project, ACC_NO_UPDATE_CHECK: "1", ...extra } });
+    child.child.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      name, arguments: args, _meta: {
+        "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    } })}\n`);
+    return JSON.parse((await child).stdout).result;
+  };
+  const status = await mcpCall("acc_status");
   assert.equal(status.isError, undefined, JSON.stringify(status.content));
   const piSession = status.structuredContent.participants.find(p => p.participantId === mcp.env.ACC_MCP_PARTICIPANT);
   assert.equal(piSession?.harness, "pi", "the launched MCP must own the native Pi generation");
@@ -86,9 +94,46 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   assert.match(prompts[0].prompt, /message_extension_test/);
   assert.equal(prompts[0].options.deliverAs, "followUp");
 
+  async function send(subject) {
+    const sent = await mcpCall("acc_message", { to: [`pi-${sessionId}`], subject,
+      body: subject, kind: "question" }, { ACC_MCP_PARTICIPANT: "pi_test_peer", ACC_PI_LAUNCH: "" });
+    assert.equal(sent.isError, undefined, JSON.stringify(sent.content));
+    return sent.structuredContent.message.messageId;
+  }
+  async function readInbox(messageId, extra) {
+    const result = await mcpCall("acc_inbox", { messageId }, extra);
+    assert.equal(result.isError, undefined, JSON.stringify(result.content));
+    assert.equal(result.structuredContent[0].message.messageId, messageId);
+    const status = await mcpCall("acc_status");
+    const resumedSession = status.structuredContent.participants.find(p => p.participantId === `pi-${sessionId}`);
+    assert.equal(resumedSession?.sessionId, piSession.sessionId);
+  }
+  const afterLoss = await send("Wake record removed");
+  const afterResume = await send("Wake unavailable on resume");
+  await rm(file);
+  await readInbox(afterLoss, { PI_CODING_AGENT_DIR: path.join(profile, "unused-override") });
+  const denied = await mcpCall("acc_inbox", { messageId: afterResume }, {
+    ACC_PI_LAUNCH: JSON.stringify({ ...launch, credential: "0".repeat(64) }),
+  });
+  assert.equal(denied.isError, true);
+
   await handlers.get("session_shutdown")();
   await assert.rejects(readFile(file), { code: "ENOENT" });
-  // Leave the previous launch's bytes behind, as an interrupted process would.
+  const wakeDir = path.dirname(file);
+  const backup = `${wakeDir}-saved`;
+  await rename(wakeDir, backup);
+  await writeFile(wakeDir, "A file prevents publishing a wake record.");
+  await start();
+  const fallback = JSON.parse(mcp.env.ACC_PI_LAUNCH);
+  assert.equal(mcp.env.ACC_MCP_PARTICIPANT, `pi-${sessionId}`);
+  assert.notEqual(fallback.file, launch.file);
+  assert.equal((await stat(wakeDir)).isFile(), true);
+  assert.deepEqual(await discoverNativeSessions(), []);
+  await readInbox(afterResume);
+  await handlers.get("session_shutdown")();
+  await rm(wakeDir);
+  await rename(backup, wakeDir);
+  // Leave the previous launch's wake bytes behind, as an interrupted process would.
   await writeFile(file, JSON.stringify(endpoint), { mode: 0o600 });
   await start();
   const resumed = JSON.parse(mcp.env.ACC_PI_LAUNCH);

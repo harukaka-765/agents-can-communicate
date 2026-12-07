@@ -7,15 +7,15 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 type Launcher = { command: string; entry: string; endpointModule?: string; dataHome?: string };
-type Endpoint = { server: Server; file: string; credential: string; dispose: () => Promise<void> };
+type Endpoint = { server: Server; dispose: () => Promise<void> };
 
 async function readLauncher(): Promise<Launcher | null> {
 	try {
 		const config = JSON.parse(await readFile(new URL("./launcher.json", import.meta.url), "utf8"));
 		if (typeof config?.command === "string" && isAbsolute(config.command)
 			&& typeof config.entry === "string" && isAbsolute(config.entry)
-			&& (config.endpointModule === undefined || isAbsolute(config.endpointModule))
-			&& (config.dataHome === undefined || isAbsolute(config.dataHome))) return config;
+			&& (config.endpointModule === undefined || typeof config.endpointModule === "string" && isAbsolute(config.endpointModule))
+			&& (config.dataHome === undefined || typeof config.dataHome === "string" && isAbsolute(config.dataHome))) return config;
 	} catch { /* Only an installed extension has a launcher configuration. */ }
 	return null;
 }
@@ -39,26 +39,22 @@ async function closeServer(server: Server) {
 	});
 }
 
-async function startEndpoint(pi: ExtensionAPI, sessionId: string, cwd: string, module: string): Promise<Endpoint> {
-	const { SESSION_ID, writePrivateEndpoint } = await import(pathToFileURL(module).href);
-	if (!SESSION_ID.test(sessionId)) throw new Error("invalid Pi session ID");
+async function startEndpoint(pi: ExtensionAPI, sessionId: string, cwd: string, file: string,
+	writePrivateEndpoint: (file: string, record: object) => Promise<() => Promise<void>>): Promise<Endpoint> {
 	const token = randomBytes(32).toString("hex");
-	const credential = randomBytes(32).toString("hex");
 	const wokenMessages = new Set<string>();
 	const server = createServer({ headersTimeout: REQUEST_MS, requestTimeout: REQUEST_MS,
 		connectionsCheckingInterval: 500, keepAliveTimeout: REQUEST_MS }, (request, response) => {
 		if (request.socket.remoteAddress !== "127.0.0.1") { response.writeHead(403).end(); return; }
 		const health = request.method === "GET" && request.url === "/health";
-		const owner = request.method === "GET" && request.url === "/mcp";
 		const wake = request.method === "POST" && request.url === "/wake";
-		if (!health && !owner && !wake) { response.writeHead(404).end(); return; }
+		if (!health && !wake) { response.writeHead(404).end(); return; }
 		const authorization = request.headers.authorization ?? "";
 		const supplied = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-		if (!equalToken(supplied, owner ? credential : token)) {
+		if (!equalToken(supplied, token)) {
 			response.writeHead(401, { connection: "close" }).end();
 			return;
 		}
-		if (owner) { response.writeHead(204).end(); return; }
 		if (health) {
 			response.writeHead(200, { "content-type": "application/json" })
 				.end(JSON.stringify({ version: 1, sessionId, pid: process.pid }));
@@ -104,12 +100,10 @@ async function startEndpoint(pi: ExtensionAPI, sessionId: string, cwd: string, m
 		});
 		const address = server.address();
 		if (address === null || typeof address === "string") throw new Error("Pi wake did not bind to TCP");
-		// Each launch owns a distinct record, even on resume or after a crash.
-		const file = `${process.pid}-${randomBytes(16).toString("hex")}_${sessionId}.json`;
 		const endpointFile = join(wakeDir, file);
 		const dispose = await writePrivateEndpoint(endpointFile, { version: 1, sessionId, pid: process.pid, cwd,
 			url: `http://127.0.0.1:${address.port}/wake`, token });
-		return { server, file, credential, dispose };
+		return { server, dispose };
 	} catch (error) {
 		await closeServer(server);
 		throw error;
@@ -118,36 +112,46 @@ async function startEndpoint(pi: ExtensionAPI, sessionId: string, cwd: string, m
 
 export default function accPiNative(pi: ExtensionAPI) {
 	let endpoint: Endpoint | undefined;
-	const stopEndpoint = async () => {
+	let disposeOwner: (() => Promise<void>) | undefined;
+	const stopSession = async () => {
 		const current = endpoint;
+		const owner = disposeOwner;
 		endpoint = undefined;
-		if (!current) return;
-		await closeServer(current.server);
-		await current.dispose();
+		disposeOwner = undefined;
+		if (current) {
+			await closeServer(current.server);
+			await current.dispose();
+		}
+		await owner?.();
 	};
 	pi.on("resources_discover", async () => ({
 		skillPaths: [fileURLToPath(new URL("./skills/acc", import.meta.url))],
 	}));
 	pi.on("session_start", async (_event, ctx) => {
-		await stopEndpoint();
+		await stopSession();
 		const sessionId = ctx.sessionManager.getSessionId();
 		const launcher = await readLauncher();
-		if (!sessionId || launcher === null) return;
+		if (!sessionId || !launcher?.endpointModule || !launcher.dataHome) return;
+		const { SESSION_ID, publishSessionOwner, writePrivateEndpoint } =
+			await import(pathToFileURL(launcher.endpointModule).href);
+		if (!SESSION_ID.test(sessionId)) return;
 		const cwd = ctx.sessionManager.getCwd();
-		if (launcher.endpointModule !== undefined) {
-			try { endpoint = await startEndpoint(pi, sessionId, cwd, launcher.endpointModule); }
-			catch { /* The durable MCP inbox remains usable without native delivery. */ }
+		const file = `${process.pid}-${randomBytes(16).toString("hex")}_${sessionId}.json`;
+		const credential = randomBytes(32).toString("hex");
+		try {
+			disposeOwner = await publishSessionOwner({ dataHome: launcher.dataHome, sessionId,
+				pid: process.pid, file, cwd, wakeDir, credential });
+		} catch { /* MCP reports unavailable ownership without adopting a new address. */ }
+		if (disposeOwner) {
+			try { endpoint = await startEndpoint(pi, sessionId, cwd, file, writePrivateEndpoint); }
+			catch { /* A failed wake leaves the separately authenticated inbox available. */ }
 		}
-		const ownership = endpoint ? {
-			ACC_MCP_PARTICIPANT: `pi-${sessionId}`,
-			ACC_PI_LAUNCH: JSON.stringify({ file: endpoint.file, credential: endpoint.credential }),
-			PI_CODING_AGENT_DIR: profileDir,
-		} : { ACC_MCP_PARTICIPANT: `pi_inbox_${randomBytes(16).toString("hex")}`, ACC_PI_LAUNCH: "" };
 		pi.registerMcpServer("acc", {
 			command: launcher.command, args: [launcher.entry], cwd,
-			env: { ...ownership, ...(launcher.dataHome === undefined ? {} : { ACC_DATA_HOME: launcher.dataHome }) },
+			env: { ACC_MCP_PARTICIPANT: `pi-${sessionId}`, ACC_DATA_HOME: launcher.dataHome, ACC_MCP_WORKSPACE: cwd,
+				ACC_PI_LAUNCH: disposeOwner ? JSON.stringify({ file, credential }) : "" },
 			exposure: "direct", description: "Local ACC peer messaging, inbox, and handoffs",
 		});
 	});
-	pi.on("session_shutdown", stopEndpoint);
+	pi.on("session_shutdown", stopSession);
 }

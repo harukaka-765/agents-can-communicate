@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, open, lstat, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { defaultRunner, defineAdapter, projectContext, projectContextResult, resolveExecutable, runExecutable,
   versionOrder } from "@agents-can-communicate/adapter-sdk";
 import certification from "../certification.json" with { type: "json" };
-import { endpointName, findEndpointFiles, loopback, probeWake, readPrivateEndpoints, readSmallJson,
-  SESSION_ID, wakeIdentity } from "./endpoint-store.mjs";
+import { endpointName, findEndpointFiles, loopback, probeWake, readPrivateEndpoints, readSessionOwner,
+  readSmallJson, SESSION_ID, wakeIdentity } from "./endpoint-store.mjs";
 
 const CONTRACT = "pi-loopback-wake-v1";
 const TRANSPORT = "pi-loopback";
@@ -29,19 +29,21 @@ function participantForSession(event) {
   return SESSION_ID.test(event?.sessionId ?? "") ? `pi-${event.sessionId}` : null;
 }
 
-// The extension supplies an ephemeral launch credential through its child
-// environment, not the public address or the wake bearer token on disk.
-async function authorizeMcpSession({ launch, cwd, clientPid, env }) {
-  const key = typeof launch?.file === "string" && endpointName(launch.file);
-  if (!key || key.pid !== clientPid || !/^[a-f0-9]{64}$/.test(launch.credential ?? "")) return null;
-  const dir = endpointsHome(null, env);
-  const [entry] = await readPrivateEndpoints(dir, [path.join(dir, launch.file)]);
-  if (!entry || await realpath(entry.record.cwd) !== await realpath(cwd)) return null;
-  const authorized = await loopback(entry.record, "/mcp", { token: launch.credential });
-  return authorized?.status === 204 ? {
-    event: { sessionId: key.sessionId, cwd: entry.record.cwd }, clientPid,
-    participantId: participantForSession(key), instance: launch.file,
-  } : null;
+// Both paths use a launch record in the ACC data store holding the inbox.
+// A wake record only identifies a transport, never the session owner.
+async function authorizeMcpSession({ launch, target, clientPid, dataHome, timeoutMs }) {
+  const file = launch === undefined ? target?.instance : launch?.file;
+  const key = typeof file === "string" && endpointName(file);
+  if (!key || key.pid !== clientPid || !path.isAbsolute(target?.cwd ?? "")
+    || (launch !== undefined && !/^[a-f0-9]{64}$/.test(launch?.credential ?? ""))) return null;
+  const record = await readSessionOwner(dataHome, file, timeoutMs);
+  if (!record || await realpath(record.cwd) !== await realpath(target.cwd)) return null;
+  if (launch === undefined) {
+    if (target.sessionId !== key.sessionId || target.wakeDir !== record.wakeDir) return null;
+  } else if (!timingSafeEqual(Buffer.from(record.credentialHash, "hex"),
+    Buffer.from(wakeIdentity(launch.credential), "hex"))) return null;
+  return { event: { sessionId: key.sessionId, cwd: record.cwd, wakeDir: record.wakeDir, instance: file },
+    participantId: participantForSession(key), instance: file };
 }
 
 const closed = (clientVersion, reasonCode) => ({ supported: false,
@@ -112,7 +114,7 @@ export async function discoverNativeSessions({ env = process.env, timeoutMs = 1_
   for (let i = 0; i < entries.length && Date.now() < stop; i += 8) {
     const batch = await Promise.all(entries.slice(i, i + 8).map(async ({ file, record }) =>
       await probeWake(record, Math.max(1, stop - Date.now())) ? {
-        sessionId: record.sessionId, cwd: record.cwd, clientPid: record.pid, instance: path.basename(file),
+        sessionId: record.sessionId, cwd: record.cwd, clientPid: record.pid, instance: path.basename(file), wakeDir: dir,
       } : null));
     candidates.push(...batch.filter(Boolean));
   }
@@ -124,11 +126,14 @@ export async function bindNativeSession({ event, clientPid, clientVersion, runti
   if (!Number.isInteger(clientPid) || clientPid <= 0) return closed(clientVersion, "client_process_unknown");
   if (!stableVersion(clientVersion)) return closed(clientVersion, "version_unavailable");
   if (!SESSION_ID.test(event?.sessionId ?? "")) return closed(clientVersion, "handshake_failed");
-  const dir = endpointsHome(context, env);
+  const dir = event.wakeDir ?? endpointsHome(context, env);
   const stop = Date.now() + timeoutMs;
-  const files = await findEndpointFiles(dir, { sessionId: event.sessionId, pid: clientPid, limit: 8 });
+  const exact = typeof event.instance === "string" && endpointName(event.instance);
+  const files = exact ? [path.join(dir, event.instance)]
+    : await findEndpointFiles(dir, { sessionId: event.sessionId, pid: clientPid, limit: 8 });
   const entries = await readPrivateEndpoints(dir, files, { timeoutMs: Math.max(1, stop - Date.now()) });
-  const matching = (await Promise.all(entries.map(async entry => entry.record.cwd === event.cwd
+  const matching = (await Promise.all(entries.map(async entry => entry.record.sessionId === event.sessionId
+    && entry.record.pid === clientPid && entry.record.cwd === event.cwd
     && Date.now() < stop && await probeWake(entry.record, Math.max(1, stop - Date.now()))
     ? entry : null))).filter(Boolean);
   if (matching.length !== 1) return closed(clientVersion, "handshake_failed");
