@@ -2,9 +2,9 @@
 
 ## Development candidate
 
-- Source: clean commit `e1b43167b3e4011f046981d15caf4c483d6094b4`.
-- Archive: `agents-can-communicate-0.16.0.tgz`, 691,954 bytes, 410 entries.
-- SHA-256: `59ce2e2bc4276a2eb8dfcd9ea0d7b44865f3dafd99348a2031c7489e03668967`.
+- Source: clean commit `88a33991ce10c0f7aadcec500a3e42ca2b0fb6b1`.
+- Archive: `agents-can-communicate-0.16.0.tgz`, 692,048 bytes, 410 entries.
+- SHA-256: `a4531b011955636a566e15e4bc33e6937dd9570bb418af8e8a70338bac3a5dd3`.
 - The exact archive passed `scripts/verify-package.mjs` on Windows x64 with
   Node 24.18.0, system `tar.exe`, and `ACC_NO_UPDATE_CHECK=1`. This covers archive
   contents, certification references, links, clean installation, doctor, a
@@ -13,9 +13,14 @@
   1.8.0 in RPC mode. ACC registered one reachable Pi delivery binding, the
   endpoint rejected an invalid bearer token, and uninstall removed the
   extension. The capture is at
-  `/tmp/acc-pi-windows-candidate.bOaced/real-pi-rpc.log`.
+  `/tmp/acc-pi-final-candidate.Dh0abN/real-pi-rpc.log`.
 
-## Previous candidate
+## Previous candidates
+
+The package from `e1b43167b3e4011f046981d15caf4c483d6094b4` was 691,954 bytes
+with SHA-256 `59ce2e2bc4276a2eb8dfcd9ea0d7b44865f3dafd99348a2031c7489e03668967`.
+It passed package verification and the same isolated Pi RPC checks. The
+archive, verifier log and RPC capture remain under `/tmp/acc-pi-windows-candidate.bOaced/`.
 
 The earlier package from `b5b059620a4960cecdea2be2af5bd300998995b5` had
 SHA-256 `325172368f4e795c2ad8e9f49f8192e5462d3df02010b40ead82225f33872c4e`.
@@ -32,12 +37,12 @@ and answered it through the inbox. The contributor subsequently reported
 successful bidirectional wake checks for Codex ↔ Pi and Claude Code ↔ Pi; the
 archive used in those manual checks was not specified.
 
-## Remaining suite status
+## Windows validation
 
-The full Windows suite previously completed with system `tar.exe`: 3,705 passed,
-46 failed, 509 skipped. The focused rerun fixed the PowerShell single-path ACL
-reader, installed-package fixture's ambient `LOCALAPPDATA`, cleanup races in
-several Windows fixtures, and npm-output-dependent assertions in pre-push tests.
-Many other failures require symbolic-link privileges that are unavailable in
-the current Windows account. A successful full run remains pending. This is not
-a release record.
+After the ACL and fixture cleanup fixes, an elevated run at `5de76020` passed
+3,757 tests and skipped 505. A later pre-push run at that commit failed three
+tests. Two failures reproduced when the Windows footer runner killed `taskkill`
+while its child tree was still running. The current candidate lets the cleanup
+finish after the caller's wait expires. One message acknowledgement test returned
+empty hook output during the earlier pre-push run. Focused and concurrent reruns
+passed, and the test now reports hook stderr on failure.
