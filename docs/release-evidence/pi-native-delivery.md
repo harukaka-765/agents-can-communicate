@@ -2,23 +2,28 @@
 
 ## Development candidate
 
-- Source: clean commit `300356fa9d1ce021e8418c6ce86f70414814cd6f`.
-- Archive: `agents-can-communicate-0.16.0.tgz`, 696,546 bytes, 411 entries.
-- SHA-256: `c207feaee4404e97a3619d859f48321e6e1a34799f1a436e15a96425f8e415ee`.
+- Source: clean commit `7bc5ffc9e096acf8ee9834103b71b96776d52e9e`.
+- Archive: `agents-can-communicate-0.16.0.tgz`, 697,523 bytes, 411 entries.
+- SHA-256: `b4a91ba53c1c98119e9db35caa80f1d2aae93d9b4f368f51ad5a6db951d5a0d7`.
 - The exact archive passed `scripts/verify-package.mjs` on Windows x64 with
   Node 24.18.0, system `tar.exe`, and `ACC_NO_UPDATE_CHECK=1`. This covers archive
   contents, certification references, links, clean installation, doctor, a
   non-Git workspace and the install/uninstall smoke.
 - The same archive installed offline into an isolated consumer and launched Pi
-  1.8.0 in RPC mode. The first status query reported a reachable Pi binding.
-  MCP ownership used a per-launch credential checked against an independently
-  stored registration. The integration test also removed the wake record and
-  forced a resume with wake publication unavailable; the original participant
-  still read its queued message. An invalid wake token returned HTTP 401, and
-  uninstall removed the extension. The RPC capture is at
-  `/tmp/acc-pi-owner-recorded.tFUDcE/real-pi-rpc.log`.
+  1.8.0 in RPC mode with a persistent session. The first status query reported
+  a reachable Pi binding. An invalid wake token returned HTTP 401, and uninstall
+  removed the extension. The RPC capture is at
+  `/tmp/acc-pi-session-fixes.9eX5wj/real-pi-rpc.log`.
+- Focused tests covered inbox recovery after losing the wake record, refusal to
+  inherit an inbox from a copied session ID, resumption after a still-running
+  process released its launch, and equivalent Windows wake directory paths.
 
 ## Previous candidates
+
+The package from `300356fa9d1ce021e8418c6ce86f70414814cd6f` was 696,546 bytes
+with SHA-256 `c207feaee4404e97a3619d859f48321e6e1a34799f1a436e15a96425f8e415ee`.
+It passed Windows package verification and a Pi RPC smoke. Evidence remains
+under `/tmp/acc-pi-owner-recorded.tFUDcE/`.
 
 The package from `ed454f0181860a2a4b5c37cdd1d1075a6e630b8e` was 695,916 bytes
 with SHA-256 `682a8536008c2329d5a8b68f8042458d20bf8cd75d18acdf9af49b12c2ccd5f2`.

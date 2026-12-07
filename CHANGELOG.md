@@ -8,9 +8,9 @@
 
 | Development artifact | Value |
 |---|---|
-| Built from | `300356fa9d1ce021e8418c6ce86f70414814cd6f` |
-| Tarball | `agents-can-communicate-0.16.0.tgz`, 696,546 bytes, 411 files |
-| sha256 | `c207feaee4404e97a3619d859f48321e6e1a34799f1a436e15a96425f8e415ee` |
+| Built from | `7bc5ffc9e096acf8ee9834103b71b96776d52e9e` |
+| Tarball | `agents-can-communicate-0.16.0.tgz`, 697,523 bytes, 411 files |
+| sha256 | `b4a91ba53c1c98119e9db35caa80f1d2aae93d9b4f368f51ad5a6db951d5a0d7` |
 
 The exact archive passed package verification. See
 [development evidence](docs/release-evidence/pi-native-delivery.md) for the
