@@ -1112,7 +1112,7 @@ export async function registerNativeSession({ adapterId, adapters, event: target
  * answer lists what was registered and is otherwise informational.
  */
 export async function registerDiscoveredSessions({ adapters, loadAdapters, workspaceId, dataHome,
-  env = {}, budgetMs = process.platform === "win32" ? 3_500 : 2_500, runtime, probeClientVersion, platform }) {
+  env = {}, budgetMs = process.platform === "win32" ? 5_000 : 2_500, runtime, probeClientVersion, platform }) {
   const deadline = Date.now() + budgetMs;
   const remaining = () => Math.max(0, deadline - Date.now());
   // An adapter that ignores its timeout must not hold status: its answer is
