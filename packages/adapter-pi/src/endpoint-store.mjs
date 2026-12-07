@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { createHash, randomInt } from "node:crypto";
-import { lstat, mkdir, open, readdir, rm } from "node:fs/promises";
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import { link, lstat, mkdir, open, readdir, rm } from "node:fs/promises";
 import { Agent, request } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { openRegularNoFollow, readWindowsAcls } from "@agents-can-communicate/adapter-sdk";
+import { exists, hasLegacyInbox } from "./legacy-inbox.mjs";
 
 const run = promisify(execFile);
 const SECURE_NEW_DIR = `$ErrorActionPreference = 'Stop'
@@ -77,6 +78,10 @@ const sameFile = (a, b) => !!a && !!b && a.dev === b.dev && a.ino === b.ino;
 const infoFor = file => lstat(file, { bigint: true }).catch(() => null);
 
 export async function writePrivateEndpoint(file, record) {
+  return writePrivateRecord(file, record);
+}
+
+async function writePrivateRecord(file, record, publishAt) {
   const dir = path.dirname(file);
   await createPrivateDirectory(dir);
   const directory = await infoFor(dir);
@@ -96,11 +101,20 @@ export async function writePrivateEndpoint(file, record) {
         throw new Error("record is not private");
       }
       await handle.writeFile(`${JSON.stringify(record)}\n`);
+      if (publishAt !== undefined) await handle.sync();
     } finally { await handle.close(); }
-    return dispose;
+    if (publishAt === undefined) return dispose;
+    if (!sameFile(directory, await infoFor(dir)) || !sameFile(created, await infoFor(file))) {
+      throw new Error("record changed before publication");
+    }
+    // A hard link publishes the fully written inode under the official name
+    // only if that name is free. Windows and POSIX both reject an existing target.
+    await link(file, publishAt);
   } catch (error) {
-    await dispose();
+    if (publishAt === undefined) await dispose();
     throw error;
+  } finally {
+    if (publishAt !== undefined) await dispose();
   }
 }
 
@@ -192,13 +206,18 @@ async function claimSessionIdentity({ dataHome, sessionId, sessionFile, reason }
   const file = sessionIdentityFile(dataHome, sessionId);
   const dir = path.dirname(file);
   await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
-  const record = { version: 1, sessionId, sessionFile };
-  if (reason === "new" || reason === "fork" || reason === "startup") {
-    try { await writePrivateEndpoint(file, record); return true; }
-    catch {
-      if (reason !== "startup") return false;
+  if (reason !== "reload" && !await exists(file) && !await hasLegacyInbox(dataHome, sessionId)) {
+    const temporary = path.join(dir, `.identity-${randomUUID()}.tmp`);
+    try {
+      await writePrivateRecord(temporary, { version: 1, sessionId, sessionFile }, file);
+      return true;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
     }
   }
+  if (reason === "new" || reason === "fork") return false;
+  // An invalid official record may be the only remaining ownership evidence.
+  // Leave it reserved for explicit recovery, just like a mismatched valid one.
   const existing = await readPrivateJson(dir, file);
   return existing?.version === 1 && existing.sessionId === sessionId
     && existing.sessionFile === sessionFile;

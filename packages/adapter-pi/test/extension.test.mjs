@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { clearSessionBinding } from "@agents-can-communicate/adapter-sdk";
 import { PROTOCOL_VERSION } from "@agents-can-communicate/mcp-server";
 import { createPiAdapter, discoverNativeSessions } from "../src/adapter.mjs";
 import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
@@ -40,7 +42,8 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   const start = (reason = "startup", file = sessionFile) => handlers.get("session_start")({ reason }, { sessionManager: {
     getSessionId: () => sessionId, getSessionFile: () => file, getCwd: () => project,
   } });
-  await start();
+  await writeFile(sessionFile, "saved before ACC was installed");
+  await start("resume");
 
   const { skillPaths } = await handlers.get("resources_discover")();
   assert.deepEqual(skillPaths, [path.join(install.changes[0], "skills", "acc")]);
@@ -134,7 +137,7 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   const backup = `${wakeDir}-saved`;
   await rename(wakeDir, backup);
   await writeFile(wakeDir, "A file prevents publishing a wake record.");
-  await start();
+  await start("resume");
   const fallback = JSON.parse(mcp.env.ACC_PI_LAUNCH);
   assert.equal(mcp.env.ACC_MCP_PARTICIPANT, `pi-${sessionId}`);
   assert.notEqual(fallback.file, launch.file);
@@ -156,12 +159,26 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   const copiedSession = path.join(profile, "imports", `${sessionId}.json`);
   await mkdir(path.dirname(copiedSession), { recursive: true });
   await writeFile(copiedSession, "copied history");
-  await start("startup", copiedSession);
+  await start("resume", copiedSession);
   assert.match(mcp.env.ACC_MCP_PARTICIPANT, /^pi_inbox_/,
     "a copied session ID must not claim the existing durable inbox");
   assert.equal(mcp.env.ACC_PI_LAUNCH, "");
   const copiedInbox = await mcpCall("acc_inbox", { messageId: afterResume });
   assert.equal(copiedInbox.isError, true);
   assert.doesNotMatch(JSON.stringify(copiedInbox), new RegExp(afterResume));
+  await handlers.get("session_shutdown")();
+
+  // Simulate the older installation that had assigned this durable address
+  // without saving a trustworthy session-file identity for it.
+  const identityName = createHash("sha256").update(sessionId).digest("hex");
+  const identityFile = path.join(dataHome, "acc", "pi-session-identities", `${identityName}.json`);
+  await rm(identityFile);
+  const workspaces = path.join(dataHome, "acc", "workspaces");
+  const [workspace] = await readdir(workspaces);
+  await clearSessionBinding({ runtimeDir: path.join(workspaces, workspace), harnessSessionId: `native:pi:${sessionId}` });
+  await start("startup", copiedSession);
+  assert.match(mcp.env.ACC_MCP_PARTICIPANT, /^pi_inbox_/);
+  assert.equal(mcp.env.ACC_PI_LAUNCH, "");
+  await assert.rejects(stat(identityFile), { code: "ENOENT" });
   await handlers.get("session_shutdown")();
 });
