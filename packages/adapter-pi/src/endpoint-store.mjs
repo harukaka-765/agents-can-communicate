@@ -5,7 +5,7 @@ import { Agent, request } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { openRegularNoFollow, readWindowsAcls } from "@agents-can-communicate/adapter-sdk";
-import { exists, hasLegacyInbox } from "./legacy-inbox.mjs";
+import { exists, hasLegacyPiBinding, hasUnboundLocalInbox } from "./legacy-inbox.mjs";
 
 const run = promisify(execFile);
 const SECURE_NEW_DIR = `$ErrorActionPreference = 'Stop'
@@ -206,7 +206,7 @@ async function claimSessionIdentity({ dataHome, sessionId, sessionFile, reason }
   const file = sessionIdentityFile(dataHome, sessionId);
   const dir = path.dirname(file);
   await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
-  if (reason !== "reload" && !await exists(file) && !await hasLegacyInbox(dataHome, sessionId)) {
+  if (!await exists(file) && !await hasLegacyPiBinding(dataHome, sessionId)) {
     const temporary = path.join(dir, `.identity-${randomUUID()}.tmp`);
     try {
       await writePrivateRecord(temporary, { version: 1, sessionId, sessionFile }, file);
@@ -231,6 +231,7 @@ export async function publishSessionOwner({ dataHome, file, sessionId, pid, cwd,
   }
   const key = endpointName(file);
   if (key?.sessionId !== sessionId || key.pid !== pid
+    || await hasUnboundLocalInbox({ dataHome, sessionId, cwd })
     || !await claimSessionIdentity({ dataHome, sessionId, sessionFile, reason })) {
     throw new Error("Pi session identity is not owned by this session file");
   }

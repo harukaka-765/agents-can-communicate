@@ -6,11 +6,14 @@ import path from "node:path";
 import test from "node:test";
 
 import { storeSessionBinding } from "@agents-can-communicate/adapter-sdk";
+import { createCoordinationService } from "@agents-can-communicate/core";
 import { recordInstall } from "@agents-can-communicate/installer";
+import { openFilesystemStore } from "@agents-can-communicate/storage-filesystem";
 
 import { participantFor, registerDiscoveredSessions, registerNativeSession, runHook }
   from "../src/runner.mjs";
 import { removeFixture } from "../../../tests/helpers/fixture-cleanup.mjs";
+import { createFakeIds } from "../../../tests/helpers/memory-store.mjs";
 
 const platform = `${process.platform}-${process.arch}`;
 // A live process, so presence reads the session as alive: the test's own.
@@ -159,6 +162,49 @@ test("a relinquished Pi launch does not block another live process from resuming
   const retried = await resume();
   assert.equal(retried.sessionId, prior.sessionId);
   assert.equal(retried.ownerToken, resumed.ownerToken);
+});
+
+test("a superseded launch stays retired after its successor finishes", async t => {
+  const h = await setup(t);
+  const participantId = "pi_thread-1";
+  const hosted = h.adapters.hosted;
+  hosted.participantForSession = () => participantId;
+  // All three launches still have verifiable credentials after finish.
+  hosted.authorizeMcpSession = async ({ launch, target }) => ({ participantId,
+    instance: launch.instance, event: { sessionId: "thread-1", cwd: target.cwd } });
+  const register = (instance, overrides = {}) => h.register({ mcpLaunch: { instance }, ...overrides });
+  const first = await register("launch-one");
+  assert.equal(first.registered, true);
+  const { workspaceId } = first;
+  const clock = { now: () => new Date().toISOString() };
+  const ids = createFakeIds();
+  const store = await openFilesystemStore({ root: path.join(h.dataHome, "acc", "workspaces", workspaceId),
+    workspaceId, clock, ids });
+  const service = createCoordinationService({ store, clock, ids });
+  const finish = owner => service.finishSession({ ...owner,
+    clientMessageId: `client_${owner.ownerToken}`, goal: "finished" });
+
+  const firstFinish = await finish(first);
+  const interrupted = await register("launch-two", { probeClientVersion() { throw new Error("interrupted"); } });
+  assert.equal(interrupted.registered, false);
+  const firstRetry = await register(first.ownerToken);
+  assert.equal((await finish(firstRetry)).message.messageId, firstFinish.message.messageId);
+
+  const second = await register("launch-two");
+  assert.equal(second.registered, true);
+  assert.notEqual(second.sessionId, first.sessionId);
+  const finished = await finish(second);
+  const retry = await register(second.ownerToken);
+  assert.equal(retry.sessionId, second.sessionId);
+  assert.equal((await finish(retry)).message.messageId, finished.message.messageId);
+  assert.deepEqual(await register(first.ownerToken), { registered: false, reason: "owner_retired" });
+
+  const third = await register("launch-three");
+  assert.equal(third.registered, true);
+  await finish(third);
+  for (const old of [first, second]) {
+    assert.deepEqual(await register(old.ownerToken), { registered: false, reason: "owner_retired" });
+  }
 });
 
 test("the caller's own participant name never names the chat", async t => {

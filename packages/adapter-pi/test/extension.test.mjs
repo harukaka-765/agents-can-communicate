@@ -26,8 +26,11 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
     finally { await removeFixture(profile); }
   });
   const sessionId = "pi-extension-test-session";
+  const reloadId = "pi-extension-reload-session";
   const sessionFile = path.join(profile, "sessions", `${sessionId}.json`);
+  const reloadFile = path.join(profile, "sessions", `${reloadId}.json`);
   await mkdir(path.dirname(sessionFile), { recursive: true });
+  await writeFile(reloadFile, "session open before ACC installation");
   const dataHome = path.join(profile, "acc-data");
   const project = path.join(profile, "workspace");
   await mkdir(project);
@@ -39,8 +42,8 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   activate({ on: (event, handler) => handlers.set(event, handler),
     registerMcpServer: (name, config) => { mcp = { name, ...config }; },
     sendUserMessage: (prompt, options) => prompts.push({ prompt, options }) });
-  const start = (reason = "startup", file = sessionFile) => handlers.get("session_start")({ reason }, { sessionManager: {
-    getSessionId: () => sessionId, getSessionFile: () => file, getCwd: () => project,
+  const start = (reason = "startup", file = sessionFile, id = sessionId) => handlers.get("session_start")({ reason }, { sessionManager: {
+    getSessionId: () => id, getSessionFile: () => file, getCwd: () => project,
   } });
   await writeFile(sessionFile, "saved before ACC was installed");
   await start("resume");
@@ -60,7 +63,7 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   const endpoint = JSON.parse(await readFile(file, "utf8"));
   assert.notEqual(launch.credential, endpoint.token);
   const checkOwner = (supplied, overrides = {}) => createPiAdapter().authorizeMcpSession({
-    launch: supplied, target: { cwd: project }, clientPid, dataHome, ...overrides,
+    launch: supplied, target: { cwd: project }, clientPid, dataHome, timeoutMs: 4_000, ...overrides,
   });
   assert.equal((await checkOwner(launch))?.event.sessionId, sessionId);
   assert.equal(await checkOwner({ ...launch, credential: "0".repeat(64) }), null);
@@ -70,11 +73,12 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
     const equivalentWakeDir = path.dirname(file).replace(/Users/i, "users");
     const discovered = await createPiAdapter().authorizeMcpSession({ target: {
       sessionId, instance: launch.file, cwd: project, wakeDir: equivalentWakeDir,
-    }, clientPid, dataHome });
+    }, clientPid, dataHome, timeoutMs: 4_000 });
     assert.equal(discovered?.event.sessionId, sessionId,
       "equivalent Windows directory casing resolves to the verified owner");
   }
-  assert.deepEqual(await discoverNativeSessions(), [{ sessionId, cwd: project, clientPid,
+  const discover = () => discoverNativeSessions({ timeoutMs: 5_000 });
+  assert.deepEqual(await discover(), [{ sessionId, cwd: project, clientPid,
     instance: launch.file, wakeDir: path.dirname(file) }]);
 
   const mcpCall = async (name, args = {}, extra = {}) => {
@@ -142,7 +146,7 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   assert.equal(mcp.env.ACC_MCP_PARTICIPANT, `pi-${sessionId}`);
   assert.notEqual(fallback.file, launch.file);
   assert.equal((await stat(wakeDir)).isFile(), true);
-  assert.deepEqual(await discoverNativeSessions(), []);
+  assert.deepEqual(await discover(), []);
   await readInbox(afterResume);
   await handlers.get("session_shutdown")();
   await rm(wakeDir);
@@ -180,5 +184,14 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   assert.match(mcp.env.ACC_MCP_PARTICIPANT, /^pi_inbox_/);
   assert.equal(mcp.env.ACC_PI_LAUNCH, "");
   await assert.rejects(stat(identityFile), { code: "ENOENT" });
+  await handlers.get("session_shutdown")();
+
+  await start("reload", reloadFile, reloadId);
+  assert.equal(mcp.env.ACC_MCP_PARTICIPANT, `pi-${reloadId}`);
+  const reloaded = JSON.parse(mcp.env.ACC_PI_LAUNCH);
+  assert.equal(JSON.parse(await readFile(path.join(wakeDir, reloaded.file))).sessionId, reloadId);
+  const reloadStatus = await mcpCall("acc_status");
+  assert.equal(reloadStatus.isError, undefined, JSON.stringify(reloadStatus.content));
+  assert.ok(reloadStatus.structuredContent.participants.some(peer => peer.participantId === `pi-${reloadId}`));
   await handlers.get("session_shutdown")();
 });

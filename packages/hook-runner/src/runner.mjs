@@ -22,7 +22,7 @@ import { ownExecutable, probeClientVersion as defaultProbeClientVersion, probeEx
 import { bindNative, callRelease, nativeActivationHintFor, nativeDiagnosticDeadline }
   from "./native-attempt.mjs";
 import { readProcessTable as defaultReadProcessTable } from "./process-table.mjs";
-import { withSessionLifecycle } from "./session-lifecycle.mjs";
+import { isNativeOwnerRetired, retireNativeOwner, withSessionLifecycle } from "./session-lifecycle.mjs";
 import { appendStartOwner, appendToolOwner, assertOwnerQuotable, ownerHeader, ownerOnlyOutcome }
   from "./owner-context.mjs";
 
@@ -512,7 +512,7 @@ const HANDLERS = {
     if (binding !== null && clientInstance === undefined) {
       const facts = await runtimeFacts(import.meta.url);
       await storeSessionBinding({ runtimeDir: paths.root, deadlineAt: deadline, harnessSessionId: bindingKey,
-        accSessionId: binding.accSessionId, generation: binding.generation, clientInstance, ...facts });
+        accSessionId: binding.accSessionId, generation: binding.generation, ...facts });
       // The pid this binding already knew keeps the refreshed pin reapable if
       // the lookup below cannot find the client.
       await writePin({ root: pinRoot, harnessSessionId: event.sessionId, runtimeRoot: facts.runtimeRoot,
@@ -1044,8 +1044,8 @@ export async function registerNativeSession({ adapterId, adapters, event: target
     const { ACC_PARTICIPANT: _callerName, ...hostEnv } = env;
     const context = await openContext({ event, adapterId, dataHome, runtime, env: hostEnv, deadline });
     if (workspaceId !== undefined && context.descriptor.id !== workspaceId) return skipped("other_workspace");
-    return withSessionLifecycle({ root: context.paths.root, sessionId: bindingKey,
-      clock: runtime.clock, deadlineAt: deadline }, async () => {
+    const lifecycle = { root: context.paths.root, sessionId: bindingKey };
+    return withSessionLifecycle({ ...lifecycle, clock: runtime.clock, deadlineAt: deadline }, async () => {
       // Recover interrupted store writes before comparing the native owner.
       const store = await openFilesystemStore({ root: context.paths.root, clock: runtime.clock,
         ids: runtime.ids, workspaceId: context.descriptor.id, deadlineAt: deadline });
@@ -1053,17 +1053,27 @@ export async function registerNativeSession({ adapterId, adapters, event: target
       assertHookBudget(deadline);
       let binding = await loadSessionBinding({ runtimeDir: context.paths.root, harnessSessionId: bindingKey });
       if (binding !== null && !shared) return skipped("known");
+      if (binding === null && shared && (
+        await store.stateRecord(context.descriptor.id, "participant", participantId)
+        || await store.ephemeral.get("participant", participantId)
+        || await loadSessionBinding({ runtimeDir: lifecycle.root,
+          harnessSessionId: `mcp:${participantId}:${context.descriptor.id}` })
+      )) return skipped("legacy_inbox");
+      let incumbent = false;
+      let supersededInstance;
       if (binding !== null) {
         const located = await context.service.locateSession(binding.accSessionId, context.descriptor.id);
         const record = located?.record;
+        const matches = record?.generation === binding.generation && record.harness === adapterId
+          && record.participantId === participantId;
         // After an interrupted handoff the binding can still name the prior
         // launch. The session store agrees with the checks made by tool writes.
-        const previousInstance = record?.extensions?.ownerToken ?? binding.clientInstance;
-        const previousPid = record?.pid ?? binding.clientPid;
-        const sameOwner = previousPid === clientPid && previousInstance === clientInstance;
-        if (record?.generation !== binding.generation || record.harness !== adapterId
-          || record.participantId !== participantId) binding = null;
-        else if (sameOwner && binding.clientInstance === clientInstance && binding.clientPid === clientPid
+        const previousInstance = (matches ? record.extensions?.ownerToken : undefined) ?? binding.clientInstance;
+        const previousPid = (matches ? record.pid : undefined) ?? binding.clientPid;
+        incumbent = matches && previousPid === clientPid && previousInstance === clientInstance;
+        if (previousInstance !== clientInstance) supersededInstance = previousInstance;
+        if (!matches) binding = null;
+        else if (incumbent && binding.clientInstance === clientInstance && binding.clientPid === clientPid
           && record.extensions?.ownerToken === clientInstance) {
           // A short discovery call may have opened presence before its wake
           // handshake ran out of time. Retry delivery without replacing the
@@ -1088,7 +1098,7 @@ export async function registerNativeSession({ adapterId, adapters, event: target
             participantId, workspaceId: context.descriptor.id, ownerToken: clientInstance,
           };
         } else if (record.state !== "open") {
-          if (sameOwner) {
+          if (incumbent) {
             if (mcpLaunch === undefined) return skipped("known");
             if ((await verifyOwner())?.instance !== clientInstance) return skipped("unauthorized");
             const adopted = await context.service.resumeSession({ sessionId: record.sessionId,
@@ -1098,7 +1108,7 @@ export async function registerNativeSession({ adapterId, adapters, event: target
               participantId, workspaceId: context.descriptor.id };
           }
           binding = null;
-        } else if (!sameOwner && previousPid && !clientGone({ clientPid: previousPid })) {
+        } else if (!incumbent && previousPid && !clientGone({ clientPid: previousPid })) {
           const previousOwnerActive = typeof adapter.isMcpSessionOwnerActive === "function"
             ? await adapter.isMcpSessionOwnerActive({ dataHome: resolvedDataHome,
               instance: previousInstance, sessionId: event.sessionId, clientPid: previousPid,
@@ -1110,7 +1120,18 @@ export async function registerNativeSession({ adapterId, adapters, event: target
       }
       // A launch proof read before the lifecycle lock may have been released
       // while we waited. In particular it must never retake a resumed session.
-      if (shared && (await verifyOwner())?.instance !== clientInstance) return skipped("unauthorized");
+      if (shared) {
+        if (!incumbent && await isNativeOwnerRetired({ ...lifecycle, instance: clientInstance })) {
+          return skipped("owner_retired");
+        }
+        if ((await verifyOwner())?.instance !== clientInstance) return skipped("unauthorized");
+        // Persist retirement before replacing the binding. If interrupted,
+        // the still-current launch keeps its finish retry until superseded.
+        if (supersededInstance !== undefined) {
+          assertHookBudget(deadline);
+          await retireNativeOwner({ ...lifecycle, instance: supersededInstance });
+        }
+      }
       assertHookBudget(deadline);
       const started = await HANDLERS.sessionStart({ event, context, adapter, adapterId, binding,
         bindingKey, clientInstance, paths: context.paths, readProcessTable: async () => new Map(), probeClientVersion,
