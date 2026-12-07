@@ -164,7 +164,7 @@ export async function readPrivateEndpoints(dir, files, options) {
     TOKEN.test(record.token ?? "") && WAKE_URL.test(record.url ?? ""));
 }
 
-const ownersRoot = dataHome => path.join(dataHome, "acc", "pi-session-owners");
+const sessionOwnersRoot = dataHome => path.join(dataHome, "acc", "pi-session-owners");
 
 export async function publishSessionOwner({ dataHome, file, sessionId, pid, cwd, wakeDir, credential }) {
   if (!path.isAbsolute(dataHome) || !TOKEN.test(credential) || !path.isAbsolute(wakeDir)) {
@@ -172,7 +172,7 @@ export async function publishSessionOwner({ dataHome, file, sessionId, pid, cwd,
   }
   const key = endpointName(file);
   if (key?.sessionId !== sessionId || key.pid !== pid) throw new Error("invalid Pi launch identity");
-  const dir = ownersRoot(dataHome);
+  const dir = sessionOwnersRoot(dataHome);
   await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
   return writePrivateEndpoint(path.join(dir, file), { version: 1, sessionId, pid, cwd,
     wakeDir, credentialHash: wakeIdentity(credential) });
@@ -180,7 +180,7 @@ export async function publishSessionOwner({ dataHome, file, sessionId, pid, cwd,
 
 export async function readSessionOwner(dataHome, file, timeoutMs) {
   if (!dataHome || !path.isAbsolute(dataHome) || !endpointName(file)) return null;
-  const dir = ownersRoot(dataHome);
+  const dir = sessionOwnersRoot(dataHome);
   const [entry] = await readPrivateRecords(dir, [path.join(dir, file)], { timeoutMs });
   const record = entry?.record;
   return record && TOKEN.test(record.credentialHash ?? "") && typeof record.wakeDir === "string"
