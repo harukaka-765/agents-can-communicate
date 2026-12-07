@@ -2,18 +2,19 @@
 
 ## Development candidate
 
-- Source: clean commit `0abe5391b950aad42e0b7134a3b0ecee5c15592b`.
-- Archive: `agents-can-communicate-0.16.0.tgz`, 696,087 bytes, 411 entries.
-- SHA-256: `289dbcf10cf61ef9f977005d8d389780e9425dec781669295fd6590453d5a711`.
+- Source: clean commit `300356fa9d1ce021e8418c6ce86f70414814cd6f`.
+- Archive: `agents-can-communicate-0.16.0.tgz`, 696,546 bytes, 411 entries.
+- SHA-256: `c207feaee4404e97a3619d859f48321e6e1a34799f1a436e15a96425f8e415ee`.
 - The exact archive passed `scripts/verify-package.mjs` on Windows x64 with
   Node 24.18.0, system `tar.exe`, and `ACC_NO_UPDATE_CHECK=1`. This covers archive
   contents, certification references, links, clean installation, doctor, a
   non-Git workspace and the install/uninstall smoke.
 - The same archive installed offline into an isolated consumer and launched Pi
-  1.8.0 in RPC mode. The first status call reported one reachable Pi binding.
-  The endpoint rejected an invalid bearer token, Pi shutdown removed its wake
-  record, and uninstall removed the extension. The capture is at
-  `/tmp/acc-pi-ci-fix.uYH6qv/real-pi-rpc.log`.
+  1.8.0 in RPC mode. The first status query reported a reachable Pi binding.
+  The MCP owner was verified against ACC's independently stored launch
+  registration, the wake endpoint rejected an invalid bearer token, shutdown
+  removed both registrations, and uninstall removed the extension. The capture
+  is at `/tmp/acc-pi-owner-final2.Yfmaai/real-pi-rpc.log`.
 
 ## Previous candidates
 
