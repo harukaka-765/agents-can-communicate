@@ -26,7 +26,6 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   const sessionId = "pi-extension-test-session";
   const sessionFile = path.join(profile, "sessions", `${sessionId}.json`);
   await mkdir(path.dirname(sessionFile), { recursive: true });
-  await writeFile(sessionFile, "session history");
   const dataHome = path.join(profile, "acc-data");
   const project = path.join(profile, "workspace");
   await mkdir(project);
@@ -130,6 +129,7 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
 
   await handlers.get("session_shutdown")();
   await assert.rejects(readFile(file), { code: "ENOENT" });
+  await writeFile(sessionFile, "session history");
   const wakeDir = path.dirname(file);
   const backup = `${wakeDir}-saved`;
   await rename(wakeDir, backup);

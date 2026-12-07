@@ -3,7 +3,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 type Launcher = { command: string; entry: string; endpointModule: string; dataHome: string };
@@ -25,6 +25,16 @@ const wakeDir = join(profileDir, "acc-wake");
 const MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const MAX_BODY = 8_192;
 const REQUEST_MS = 2_000;
+
+async function canonicalSessionFile(file: string): Promise<string | null> {
+	const fs = await import("node:fs/promises");
+	try { return await fs.realpath(file); }
+	catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+		try { return join(await fs.realpath(dirname(file)), basename(file)); }
+		catch { return null; }
+	}
+}
 
 function equalToken(actual: string, expected: string): boolean {
 	const a = Buffer.from(actual);
@@ -139,7 +149,7 @@ export default function accPiNative(pi: ExtensionAPI) {
 		let authorized = false;
 		let launch: { file: string; credential: string } | undefined;
 		if (endpointStore?.SESSION_ID.test(sessionId) && typeof sessionFile === "string" && isAbsolute(sessionFile)) {
-			const canonicalFile = await import("node:fs/promises").then(fs => fs.realpath(sessionFile)).catch(() => null);
+			const canonicalFile = await canonicalSessionFile(sessionFile);
 			if (canonicalFile) {
 				const file = `${process.pid}-${randomBytes(16).toString("hex")}_${sessionId}.json`;
 				const credential = randomBytes(32).toString("hex");
