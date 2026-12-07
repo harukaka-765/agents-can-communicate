@@ -33,7 +33,8 @@ async function hookEvent({ env, project }, adapter, clientSessionId, participant
     { env: named(env, participant) });
   child.child.stdin.end(JSON.stringify({ session_id: clientSessionId, cwd: project,
     ...payload }));
-  const { stdout } = await child;
+  const { stdout, stderr } = await child;
+  assert.equal(stderr, "", `${adapter} ${kind} did not complete cleanly`);
   return stdout;
 }
 
