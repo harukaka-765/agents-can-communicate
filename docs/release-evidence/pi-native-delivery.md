@@ -2,6 +2,26 @@
 
 ## Development candidate
 
+- Source commit `a9197fdc3c08cd11a0a898fcf959024c55446f73`, built from a clean worktree.
+- Archive `agents-can-communicate-0.16.0.tgz`, 700,518 bytes, 413 entries.
+- SHA-256 `1a312579d33a93c6351cd8cec35403cd84cface73d277a9ddf8f7f74d89f1837`.
+- The exact archive passed `scripts/verify-package.mjs` on Windows x64 with
+  Node 24.18.0, npm 12.2.3, system `tar.exe`, and `ACC_NO_UPDATE_CHECK=1`.
+- Focused tests covered enrollment on the first Reload using a real MCP child,
+  legacy ownership across workspaces, non-directory workspace links, and
+  revocation through multiple successors. The launch that finished could retry
+  its handoff, including after an interrupted takeover.
+- An isolated Pi 1.8.0 install of the archive passed startup, first Resume,
+  authenticated endpoint health, invalid-token rejection, and uninstall. The
+  fuller `acc status` discovery smoke exhausted its local Windows budget on both
+  this archive and the previous one during the same rerun.
+- The archive and all smoke logs are in the Windows temporary directory
+  `acc-pi-review-fixes.vO9UDE`.
+
+## Previous candidates
+
+### Pi enrollment and handoff
+
 - Source commit `59803541cc16f4b6976fa72b83c8d293051bac88`, built from a clean worktree.
 - Archive `agents-can-communicate-0.16.0.tgz`, 699,690 bytes, 413 entries.
 - SHA-256 `0e8f78edd5b30bbe31606d5d1612b4f8ebeb163e5e2b05b4a52994de2f1eab04`.
@@ -19,8 +39,6 @@
   queued message and retry its finished handoff.
 - The archive, verifier output and RPC capture are in the Windows temporary
   directory `acc-pi-handoff-fixes.2kRBFl`.
-
-## Previous candidates
 
 ### Pi inbox ownership and recovery
 

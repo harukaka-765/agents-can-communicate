@@ -5,15 +5,15 @@
 - The Pi extension connects the session to ACC over MCP and supports an
   authenticated loopback wake that carries a message ID, not the message body.
   The durable inbox remains available when live delivery is unavailable.
-- Saved Pi sessions can enroll on their first Resume. Identity records are
-  published atomically, and a resumed inbox rejects pending operations from
-  the previous launch after takeover.
+- Existing Pi sessions can enroll on their first Resume or Reload. Identity
+  records are published atomically. Once a new launch takes over, the previous
+  launch loses access, including after the successor finishes.
 
 | Development artifact | Value |
 |---|---|
-| Built from | `59803541cc16f4b6976fa72b83c8d293051bac88` |
-| Tarball | `agents-can-communicate-0.16.0.tgz`, 699,690 bytes, 413 files |
-| sha256 | `0e8f78edd5b30bbe31606d5d1612b4f8ebeb163e5e2b05b4a52994de2f1eab04` |
+| Built from | `a9197fdc3c08cd11a0a898fcf959024c55446f73` |
+| Tarball | `agents-can-communicate-0.16.0.tgz`, 700,518 bytes, 413 files |
+| sha256 | `1a312579d33a93c6351cd8cec35403cd84cface73d277a9ddf8f7f74d89f1837` |
 
 The exact archive passed package verification. See
 [development evidence](docs/release-evidence/pi-native-delivery.md) for the
