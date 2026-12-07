@@ -1053,6 +1053,22 @@ export async function registerNativeSession({ adapterId, adapters, event: target
         if (record?.generation !== binding.generation || record.harness !== adapterId
           || record.participantId !== participantId) binding = null;
         else if (binding.clientPid === clientPid && binding.clientInstance === clientInstance) {
+          // A short discovery call may have opened presence before its wake
+          // handshake ran out of time. Retry delivery without replacing the
+          // exact generation, and renew an expired lease on later discovery.
+          if (record.state === "open") {
+            const live = await store.ephemeral.get("deliveryBinding", record.sessionId);
+            if (live?.generation !== record.generation || live.retiredAt != null
+              || !(Date.parse(live.leaseUntil) > Date.parse(context.service.clock.now()))) {
+              try {
+                const clientVersion = binding.clientVersion ?? await probeClientVersion(adapter, {
+                  timeoutMs: Math.max(1, Math.min(1_000, deadline - Date.now())),
+                });
+                await bindNative({ adapter, event, hookBinding: binding, clientVersion,
+                  platform, context, paths: context.paths, deadline });
+              } catch { /* Delivery can fail open; never discard an authenticated owner. */ }
+            }
+          }
           // Do not reopen an explicitly finished session on a tool retry from
           // this launch. A genuine fresh launch can allocate a new generation.
           return owner === null ? skipped("known") : {

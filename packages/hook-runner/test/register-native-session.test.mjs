@@ -104,12 +104,13 @@ test("an opted-in adapter resolves only its exact native generation across launc
   const register = overrides => h.register({ adapters: { hosted }, event, ...overrides });
   const discovered = await register({});
   assert.equal(discovered.registered, true);
-  for (const instance of ["launch-1", "launch-2", "launch-2"]) {
+  for (const [index, instance] of ["launch-1", "launch-2", "launch-2"].entries()) {
     const result = await register({ mcpLaunch: { instance } });
     assert.equal(result.sessionId, discovered.sessionId);
     assert.equal(result.generation, discovered.generation);
+    assert.equal(h.binds.length, index + 2, "retry a missing binding or refresh it after a new launch");
+    assert.equal(h.binds.at(-1).clientPid, DAEMON);
   }
-  assert.equal(h.binds.length, 2, "a different launch must refresh the delivery binding");
 });
 
 test("the caller's own participant name never names the chat", async t => {
