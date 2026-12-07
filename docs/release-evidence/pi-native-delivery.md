@@ -2,6 +2,28 @@
 
 ## Development candidate
 
+- Source commit `59803541cc16f4b6976fa72b83c8d293051bac88`, built from a clean worktree.
+- Archive `agents-can-communicate-0.16.0.tgz`, 699,690 bytes, 413 entries.
+- SHA-256 `0e8f78edd5b30bbe31606d5d1612b4f8ebeb163e5e2b05b4a52994de2f1eab04`.
+- The exact archive passed `scripts/verify-package.mjs` on Windows x64 with
+  Node 24.18.0, npm 12.2.3, system `tar.exe`, and `ACC_NO_UPDATE_CHECK=1`.
+- An isolated install of the same archive passed the Pi 1.8.0 RPC smoke. A
+  persistent startup registered a reachable binding. The first Resume of a
+  session saved before ACC was installed registered a second reachable binding
+  and passed authenticated health. An invalid wake credential returned HTTP 401,
+  and shutdown and uninstall removed the wake records and extension.
+- Focused tests covered interrupted and concurrent identity publication,
+  preservation of historical inbox ownership, durable inbox reads when wake is
+  unavailable, and rejection of stale finish, release, inbox read, and receipt
+  acknowledgement calls at the handoff boundary. The new owner could read the
+  queued message and retry its finished handoff.
+- The archive, verifier output and RPC capture are in the Windows temporary
+  directory `acc-pi-handoff-fixes.2kRBFl`.
+
+## Previous candidates
+
+### Pi inbox ownership and recovery
+
 - Source: clean commit `7bc5ffc9e096acf8ee9834103b71b96776d52e9e`.
 - Archive: `agents-can-communicate-0.16.0.tgz`, 697,523 bytes, 411 entries.
 - SHA-256: `b4a91ba53c1c98119e9db35caa80f1d2aae93d9b4f368f51ad5a6db951d5a0d7`.
@@ -18,7 +40,7 @@
   inherit an inbox from a copied session ID, resumption after a still-running
   process released its launch, and equivalent Windows wake directory paths.
 
-## Previous candidates
+### Earlier archives
 
 The package from `300356fa9d1ce021e8418c6ce86f70414814cd6f` was 696,546 bytes
 with SHA-256 `c207feaee4404e97a3619d859f48321e6e1a34799f1a436e15a96425f8e415ee`.
