@@ -134,9 +134,11 @@ test("a relinquished Pi launch does not block another live process from resuming
     child.once("error", reject);
   });
   t.after(() => child.kill());
-  previousOwnerActive = false; // Pi switched sessions and revoked the prior launch record.
-  const resumed = await h.register({ mcpLaunch: { instance: "launch-after-resume" },
+  const resume = () => h.register({ mcpLaunch: { instance: "launch-after-resume" },
     event: { sessionId: "thread-1", cwd: h.root }, clientPid: child.pid });
+  assert.deepEqual(await resume(), { registered: false, reason: "owner_still_running" });
+  previousOwnerActive = false; // Pi switched sessions and revoked the prior launch record.
+  const resumed = await resume();
   assert.equal(resumed.registered, true);
   assert.equal(resumed.sessionId, prior.sessionId);
   assert.equal(resumed.generation, prior.generation);

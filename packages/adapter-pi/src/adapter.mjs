@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, open, lstat, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, lstat, stat, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,7 @@ import { defaultRunner, defineAdapter, projectContext, projectContextResult, res
   versionOrder } from "@agents-can-communicate/adapter-sdk";
 import certification from "../certification.json" with { type: "json" };
 import { endpointName, findEndpointFiles, loopback, probeWake, readPrivateEndpoints, readSessionOwner,
-  readSmallJson, SESSION_ID, wakeIdentity } from "./endpoint-store.mjs";
+  readSmallJson, SESSION_ID, sessionOwnerStillRegistered, wakeIdentity } from "./endpoint-store.mjs";
 
 const CONTRACT = "pi-loopback-wake-v1";
 const TRANSPORT = "pi-loopback";
@@ -24,10 +24,14 @@ const endpointsHome = (context, env) => path.join(profileOf(homeOf(context), env
 const pluginHome = (home, env = {}) => path.join(profileOf(home, env), "extensions", PROFILE_DIR);
 const runtimeEndpoints = runtimeDir => path.join(runtimeDir, "pi-native-endpoints");
 const stableVersion = value => typeof value === "string" && versionOrder(value) !== null;
-const canonicalDirectory = async value => {
-  const canonical = await realpath(value);
-  return process.platform === "win32" ? canonical.toLocaleLowerCase("en-US") : canonical;
-};
+async function sameDirectory(left, right) {
+  if (typeof left !== "string" || typeof right !== "string"
+    || !path.isAbsolute(left) || !path.isAbsolute(right)) return false;
+  try {
+    const [a, b] = await Promise.all([stat(left, { bigint: true }), stat(right, { bigint: true })]);
+    return a.isDirectory() && b.isDirectory() && a.dev === b.dev && a.ino === b.ino;
+  } catch { return false; }
+}
 
 function participantForSession(event) {
   return SESSION_ID.test(event?.sessionId ?? "") ? `pi-${event.sessionId}` : null;
@@ -41,20 +45,17 @@ async function authorizeMcpSession({ launch, target, clientPid, dataHome, timeou
   if (!key || key.pid !== clientPid || !path.isAbsolute(target?.cwd ?? "")
     || (launch !== undefined && !/^[a-f0-9]{64}$/.test(launch?.credential ?? ""))) return null;
   const record = await readSessionOwner(dataHome, file, timeoutMs);
-  if (!record || await canonicalDirectory(record.cwd) !== await canonicalDirectory(target.cwd)) return null;
+  if (!record || !await sameDirectory(record.cwd, target.cwd)) return null;
   if (launch === undefined) {
-    if (target.sessionId !== key.sessionId || !path.isAbsolute(target.wakeDir ?? "")
-      || await canonicalDirectory(target.wakeDir) !== await canonicalDirectory(record.wakeDir)) return null;
+    if (target.sessionId !== key.sessionId || !await sameDirectory(target.wakeDir, record.wakeDir)) return null;
   } else if (!timingSafeEqual(Buffer.from(record.credentialHash, "hex"),
     Buffer.from(wakeIdentity(launch.credential), "hex"))) return null;
   return { event: { sessionId: key.sessionId, cwd: record.cwd, wakeDir: record.wakeDir, instance: file },
     participantId: participantForSession(key), instance: file };
 }
 
-async function isMcpSessionOwnerActive({ dataHome, instance, sessionId, clientPid, timeoutMs }) {
-  if (typeof instance !== "string") return false;
-  const owner = await readSessionOwner(dataHome, instance, timeoutMs);
-  return owner?.sessionId === sessionId && owner.pid === clientPid;
+function isMcpSessionOwnerActive({ dataHome, instance, sessionId, clientPid }) {
+  return sessionOwnerStillRegistered(dataHome, instance, sessionId, clientPid);
 }
 
 const closed = (clientVersion, reasonCode) => ({ supported: false,

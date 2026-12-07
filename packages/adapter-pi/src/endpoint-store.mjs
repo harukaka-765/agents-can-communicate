@@ -174,6 +174,17 @@ export async function readPrivateJson(dir, file, { timeoutMs = 1_500 } = {}) {
 }
 
 const sessionOwnersRoot = dataHome => path.join(dataHome, "acc", "pi-session-owners");
+
+export async function sessionOwnerStillRegistered(dataHome, instance, sessionId, clientPid) {
+  const key = typeof instance === "string" && endpointName(instance);
+  if (!key || key.sessionId !== sessionId || key.pid !== clientPid) return true;
+  try {
+    // A missing record is an explicit release. An unreadable record must
+    // still block takeover while its process is alive.
+    await lstat(path.join(sessionOwnersRoot(dataHome), instance));
+    return true;
+  } catch (error) { return error.code !== "ENOENT"; }
+}
 const sessionIdentityFile = (dataHome, sessionId) => path.join(dataHome, "acc", "pi-session-identities",
   `${createHash("sha256").update(sessionId).digest("hex")}.json`);
 

@@ -154,7 +154,7 @@ export default function accPiNative(pi: ExtensionAPI) {
 				const file = `${process.pid}-${randomBytes(16).toString("hex")}_${sessionId}.json`;
 				const credential = randomBytes(32).toString("hex");
 				try {
-				const dispose = await endpointStore.publishSessionOwner({ dataHome: launcher.dataHome, sessionId,
+					const dispose = await endpointStore.publishSessionOwner({ dataHome: launcher.dataHome, sessionId,
 						pid: process.pid, file, cwd, wakeDir, sessionFile: canonicalFile,
 						reason: event.reason ?? "startup", credential });
 					disposeOwner = dispose;
