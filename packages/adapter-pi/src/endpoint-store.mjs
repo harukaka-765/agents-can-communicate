@@ -8,16 +8,22 @@ import { openRegularNoFollow, readWindowsAcls } from "@agents-can-communicate/ad
 
 const run = promisify(execFile);
 const SECURE_NEW_DIR = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $p = $env:ACC_PI_NEW_DIR
 $item = Get-Item -LiteralPath $p -Force
 if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'not a regular directory' }
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$prior = Get-Acl -LiteralPath $p
-if ($prior.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $user -or
+$acl = Get-Acl -LiteralPath $p
+$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+$trusted = @($user.Value, 'S-1-5-18', 'S-1-5-32-544')
+if ($owner -notin $trusted -or
     (Get-ChildItem -LiteralPath $p -Force | Select-Object -First 1)) { throw 'not a new owned directory' }
-$acl = New-Object System.Security.AccessControl.DirectorySecurity
-$acl.SetOwner($user)
+# Hosted Windows can create directories owned by its Administrators group.
+# Preserve the owner, remove the old access rules and stop ACL inheritance.
 $acl.SetAccessRuleProtection($true, $false)
+foreach ($rule in $acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])) {
+  $acl.RemoveAccessRuleSpecific($rule)
+}
 foreach ($sid in @($user, [System.Security.Principal.SecurityIdentifier]'S-1-5-18', [System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')) {
   $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
   $acl.AddAccessRule($rule)
@@ -34,7 +40,7 @@ async function createWakeDirectory(dir) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"));
   await run(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(SECURE_NEW_DIR, "utf16le").toString("base64")],
-  { env: { ...env, ACC_PI_NEW_DIR: dir }, timeout: 2_500, windowsHide: true });
+  { env: { ...env, ACC_PI_NEW_DIR: dir }, timeout: 8_000, windowsHide: true });
 }
 
 export const SESSION_ID = /^[A-Za-z0-9-]{16,80}$/;
@@ -89,7 +95,7 @@ export async function writePrivateEndpoint(file, record) {
   };
   try {
     // Verify the empty file's inherited DACL before putting a secret in it.
-    if ((await privateEntries(dir, [file], 2_500)).length === 0
+    if ((await privateEntries(dir, [file], 5_000)).length === 0
       || !sameFile(directory, await infoFor(dir)) || !sameFile(created, await infoFor(file))) {
       throw new Error("wake file is not private");
     }
