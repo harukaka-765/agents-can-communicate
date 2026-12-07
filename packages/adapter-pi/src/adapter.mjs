@@ -227,6 +227,9 @@ export function createPiAdapter() {
     client: { command: "pi", certificationName: "pi", versionArgs: ["--version"] },
     certification,
     capabilities: { delivery: { livePush: true } },
+    // Cold PowerShell ACL checks exceeded the generic 750 ms handshake budget
+    // in the installed Windows runtime. Others retain the ordinary budget.
+    ...(process.platform === "win32" ? { nativeBindTimeoutMs: 1_500 } : {}),
     nativeDelivery: { minimum: "1.8.0", anchors: [{ version: "1.8.0", protocolContract: CONTRACT }],
       knownBad: [], activationKinds: ["native-service"], policySource: "installation-record", offerKind: "wake" },
     deliveryFallback: { diagnostic: "Pi live delivery uses its local ACC wake extension; durable ACC inbox remains available" },

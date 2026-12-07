@@ -168,8 +168,12 @@ export function defineAdapter(manifest) {
     usage("certificationFloor was removed: certification evidence applies forward from the "
       + "version that recorded it", { id: manifest.id });
   }
+  if (manifest.nativeBindTimeoutMs !== undefined && (!Number.isSafeInteger(manifest.nativeBindTimeoutMs)
+    || manifest.nativeBindTimeoutMs < 1 || manifest.nativeBindTimeoutMs > 1_500)) {
+    usage("optional nativeBindTimeoutMs must be between 1 and 1500", { id: manifest.id });
+  }
   const native = {};
-  for (const method of ["refreshNativeSession", "retireNativeSession", "nativeActivationHint"]) {
+  for (const method of ["refreshNativeSession", "retireNativeSession", "nativeActivationHint", "authorizeMcpSession"]) {
     if (manifest[method] !== undefined && typeof manifest[method] !== "function") {
       usage(`optional native method ${method} must be a function`, { id: manifest.id, method });
     }
