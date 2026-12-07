@@ -11,10 +11,12 @@
   non-Git workspace and the install/uninstall smoke.
 - The same archive installed offline into an isolated consumer and launched Pi
   1.8.0 in RPC mode. The first status query reported a reachable Pi binding.
-  The MCP owner was verified against ACC's independently stored launch
-  registration, the wake endpoint rejected an invalid bearer token, shutdown
-  removed both registrations, and uninstall removed the extension. The capture
-  is at `/tmp/acc-pi-owner-final2.Yfmaai/real-pi-rpc.log`.
+  MCP ownership used a per-launch credential checked against an independently
+  stored registration. The integration test also removed the wake record and
+  forced a resume with wake publication unavailable; the original participant
+  still read its queued message. An invalid wake token returned HTTP 401, and
+  uninstall removed the extension. The RPC capture is at
+  `/tmp/acc-pi-owner-recorded.tFUDcE/real-pi-rpc.log`.
 
 ## Previous candidates
 
