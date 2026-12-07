@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-type Launcher = { command: string; entry: string; endpointModule?: string; dataHome?: string };
+type Launcher = { command: string; entry: string; endpointModule: string; dataHome: string };
 type Endpoint = { server: Server; dispose: () => Promise<void> };
 
 async function readLauncher(): Promise<Launcher | null> {
@@ -14,8 +14,8 @@ async function readLauncher(): Promise<Launcher | null> {
 		const config = JSON.parse(await readFile(new URL("./launcher.json", import.meta.url), "utf8"));
 		if (typeof config?.command === "string" && isAbsolute(config.command)
 			&& typeof config.entry === "string" && isAbsolute(config.entry)
-			&& (config.endpointModule === undefined || typeof config.endpointModule === "string" && isAbsolute(config.endpointModule))
-			&& (config.dataHome === undefined || typeof config.dataHome === "string" && isAbsolute(config.dataHome))) return config;
+			&& typeof config?.endpointModule === "string" && isAbsolute(config.endpointModule)
+			&& typeof config?.dataHome === "string" && isAbsolute(config.dataHome)) return config;
 	} catch { /* Only an installed extension has a launcher configuration. */ }
 	return null;
 }
@@ -129,27 +129,39 @@ export default function accPiNative(pi: ExtensionAPI) {
 	}));
 	pi.on("session_start", async (_event, ctx) => {
 		await stopSession();
+		const event = _event as { reason?: string };
 		const sessionId = ctx.sessionManager.getSessionId();
+		const sessionFile = ctx.sessionManager.getSessionFile();
 		const launcher = await readLauncher();
-		if (!sessionId || !launcher?.endpointModule || !launcher.dataHome) return;
-		const { SESSION_ID, publishSessionOwner, writePrivateEndpoint } =
-			await import(pathToFileURL(launcher.endpointModule).href);
-		if (!SESSION_ID.test(sessionId)) return;
+		if (!sessionId || !launcher) return;
 		const cwd = ctx.sessionManager.getCwd();
-		const file = `${process.pid}-${randomBytes(16).toString("hex")}_${sessionId}.json`;
-		const credential = randomBytes(32).toString("hex");
-		try {
-			disposeOwner = await publishSessionOwner({ dataHome: launcher.dataHome, sessionId,
-				pid: process.pid, file, cwd, wakeDir, credential });
-		} catch { /* MCP reports unavailable ownership without adopting a new address. */ }
-		if (disposeOwner) {
-			try { endpoint = await startEndpoint(pi, sessionId, cwd, file, writePrivateEndpoint); }
-			catch { /* A failed wake leaves the separately authenticated inbox available. */ }
+		const endpointStore = await import(pathToFileURL(launcher.endpointModule).href).catch(() => null);
+		let authorized = false;
+		let launch: { file: string; credential: string } | undefined;
+		if (endpointStore?.SESSION_ID.test(sessionId) && typeof sessionFile === "string" && isAbsolute(sessionFile)) {
+			const canonicalFile = await import("node:fs/promises").then(fs => fs.realpath(sessionFile)).catch(() => null);
+			if (canonicalFile) {
+				const file = `${process.pid}-${randomBytes(16).toString("hex")}_${sessionId}.json`;
+				const credential = randomBytes(32).toString("hex");
+				try {
+				const dispose = await endpointStore.publishSessionOwner({ dataHome: launcher.dataHome, sessionId,
+						pid: process.pid, file, cwd, wakeDir, sessionFile: canonicalFile,
+						reason: event.reason ?? "startup", credential });
+					disposeOwner = dispose;
+					launch = { file, credential };
+					authorized = true;
+				} catch { /* A copied or unowned session file does not inherit inbox ownership. */ }
+				if (authorized) {
+					try { endpoint = await startEndpoint(pi, sessionId, cwd, file, endpointStore.writePrivateEndpoint); }
+					catch { /* A failed wake leaves the separately authenticated inbox available. */ }
+				}
+			}
 		}
+		const participant = authorized ? `pi-${sessionId}` : `pi_inbox_${randomBytes(16).toString("hex")}`;
 		pi.registerMcpServer("acc", {
 			command: launcher.command, args: [launcher.entry], cwd,
-			env: { ACC_MCP_PARTICIPANT: `pi-${sessionId}`, ACC_DATA_HOME: launcher.dataHome, ACC_MCP_WORKSPACE: cwd,
-				ACC_PI_LAUNCH: disposeOwner ? JSON.stringify({ file, credential }) : "" },
+			env: { ACC_MCP_PARTICIPANT: participant, ACC_DATA_HOME: launcher.dataHome, ACC_MCP_WORKSPACE: cwd,
+				ACC_PI_LAUNCH: launch ? JSON.stringify(launch) : "" },
 			exposure: "direct", description: "Local ACC peer messaging, inbox, and handoffs",
 		});
 	});

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -56,7 +57,7 @@ async function setup(t) {
     dataHome, env: { HOME: "/Users/someone" },
     readProcessTable: async () => new Map([[DAEMON, { comm: "hosted", ppid: 1 }]]),
     probeClientVersion: async () => "1.0.0", platform });
-  return { root, dataHome, binds, register, hook };
+  return { root, dataHome, binds, adapters, register, hook };
 }
 
 test("a chat is registered with the participant and process its own hook would record", async t => {
@@ -112,6 +113,33 @@ test("an opted-in adapter resolves only its exact native generation across launc
     assert.equal(h.binds.length, index + 2, "retry a missing binding or refresh it after a new launch");
     assert.equal(h.binds.at(-1).clientPid, DAEMON);
   }
+});
+
+test("a relinquished Pi launch does not block another live process from resuming the same session", async t => {
+  const h = await setup(t);
+  const participantId = "pi_thread-1";
+  const hosted = h.adapters.hosted;
+  hosted.participantForSession = () => participantId;
+  hosted.authorizeMcpSession = async ({ launch, target }) => ({ participantId,
+    instance: launch.instance, event: { sessionId: "thread-1", cwd: target.cwd } });
+  let previousOwnerActive = true;
+  hosted.isMcpSessionOwnerActive = async () => previousOwnerActive;
+  const prior = await h.register({ mcpLaunch: { instance: "launch-before-switch" },
+    event: { sessionId: "thread-1", cwd: h.root }, clientPid: DAEMON });
+  assert.equal(prior.registered, true);
+
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  await new Promise((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+  t.after(() => child.kill());
+  previousOwnerActive = false; // Pi switched sessions and revoked the prior launch record.
+  const resumed = await h.register({ mcpLaunch: { instance: "launch-after-resume" },
+    event: { sessionId: "thread-1", cwd: h.root }, clientPid: child.pid });
+  assert.equal(resumed.registered, true);
+  assert.equal(resumed.sessionId, prior.sessionId);
+  assert.equal(resumed.generation, prior.generation);
 });
 
 test("the caller's own participant name never names the chat", async t => {

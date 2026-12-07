@@ -24,6 +24,10 @@ const endpointsHome = (context, env) => path.join(profileOf(homeOf(context), env
 const pluginHome = (home, env = {}) => path.join(profileOf(home, env), "extensions", PROFILE_DIR);
 const runtimeEndpoints = runtimeDir => path.join(runtimeDir, "pi-native-endpoints");
 const stableVersion = value => typeof value === "string" && versionOrder(value) !== null;
+const canonicalDirectory = async value => {
+  const canonical = await realpath(value);
+  return process.platform === "win32" ? canonical.toLocaleLowerCase("en-US") : canonical;
+};
 
 function participantForSession(event) {
   return SESSION_ID.test(event?.sessionId ?? "") ? `pi-${event.sessionId}` : null;
@@ -37,13 +41,20 @@ async function authorizeMcpSession({ launch, target, clientPid, dataHome, timeou
   if (!key || key.pid !== clientPid || !path.isAbsolute(target?.cwd ?? "")
     || (launch !== undefined && !/^[a-f0-9]{64}$/.test(launch?.credential ?? ""))) return null;
   const record = await readSessionOwner(dataHome, file, timeoutMs);
-  if (!record || await realpath(record.cwd) !== await realpath(target.cwd)) return null;
+  if (!record || await canonicalDirectory(record.cwd) !== await canonicalDirectory(target.cwd)) return null;
   if (launch === undefined) {
-    if (target.sessionId !== key.sessionId || target.wakeDir !== record.wakeDir) return null;
+    if (target.sessionId !== key.sessionId || !path.isAbsolute(target.wakeDir ?? "")
+      || await canonicalDirectory(target.wakeDir) !== await canonicalDirectory(record.wakeDir)) return null;
   } else if (!timingSafeEqual(Buffer.from(record.credentialHash, "hex"),
     Buffer.from(wakeIdentity(launch.credential), "hex"))) return null;
   return { event: { sessionId: key.sessionId, cwd: record.cwd, wakeDir: record.wakeDir, instance: file },
     participantId: participantForSession(key), instance: file };
+}
+
+async function isMcpSessionOwnerActive({ dataHome, instance, sessionId, clientPid, timeoutMs }) {
+  if (typeof instance !== "string") return false;
+  const owner = await readSessionOwner(dataHome, instance, timeoutMs);
+  return owner?.sessionId === sessionId && owner.pid === clientPid;
 }
 
 const closed = (clientVersion, reasonCode) => ({ supported: false,
@@ -240,6 +251,7 @@ export function createPiAdapter() {
     deliveryFallback: { diagnostic: "Pi live delivery uses its local ACC wake extension; durable ACC inbox remains available" },
     participantForSession,
     authorizeMcpSession,
+    isMcpSessionOwnerActive,
     startSession: async () => ({ ok: true, changes: [], diagnostics: [] }),
     endSession: async () => ({ ok: true, changes: [], diagnostics: [] }),
     guardWrite: async () => ({ ok: true, changes: [], diagnostics: [] }),

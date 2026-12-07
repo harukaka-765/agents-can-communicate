@@ -173,7 +173,8 @@ export function defineAdapter(manifest) {
     usage("optional nativeBindTimeoutMs must be between 1 and 1500", { id: manifest.id });
   }
   const native = {};
-  for (const method of ["refreshNativeSession", "retireNativeSession", "nativeActivationHint", "authorizeMcpSession"]) {
+  for (const method of ["refreshNativeSession", "retireNativeSession", "nativeActivationHint",
+    "authorizeMcpSession", "isMcpSessionOwnerActive"]) {
     if (manifest[method] !== undefined && typeof manifest[method] !== "function") {
       usage(`optional native method ${method} must be a function`, { id: manifest.id, method });
     }

@@ -164,18 +164,50 @@ export async function readPrivateEndpoints(dir, files, options) {
     TOKEN.test(record.token ?? "") && WAKE_URL.test(record.url ?? ""));
 }
 
-const sessionOwnersRoot = dataHome => path.join(dataHome, "acc", "pi-session-owners");
+export async function readPrivateJson(dir, file, { timeoutMs = 1_500 } = {}) {
+  const directory = await infoFor(dir);
+  const named = await infoFor(file);
+  if (!directory?.isDirectory() || !named?.isFile() || path.dirname(file) !== dir) return null;
+  if ((await privateEntries(dir, [file], timeoutMs)).length === 0
+    || !sameFile(directory, await infoFor(dir))) return null;
+  return readSmallJson(file, named);
+}
 
-export async function publishSessionOwner({ dataHome, file, sessionId, pid, cwd, wakeDir, credential }) {
-  if (!path.isAbsolute(dataHome) || !TOKEN.test(credential) || !path.isAbsolute(wakeDir)) {
+const sessionOwnersRoot = dataHome => path.join(dataHome, "acc", "pi-session-owners");
+const sessionIdentityFile = (dataHome, sessionId) => path.join(dataHome, "acc", "pi-session-identities",
+  `${createHash("sha256").update(sessionId).digest("hex")}.json`);
+
+async function claimSessionIdentity({ dataHome, sessionId, sessionFile, reason }) {
+  const file = sessionIdentityFile(dataHome, sessionId);
+  const dir = path.dirname(file);
+  await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
+  const record = { version: 1, sessionId, sessionFile };
+  if (reason === "new" || reason === "fork" || reason === "startup") {
+    try { await writePrivateEndpoint(file, record); return true; }
+    catch {
+      if (reason !== "startup") return false;
+    }
+  }
+  const existing = await readPrivateJson(dir, file);
+  return existing?.version === 1 && existing.sessionId === sessionId
+    && existing.sessionFile === sessionFile;
+}
+
+export async function publishSessionOwner({ dataHome, file, sessionId, pid, cwd, wakeDir,
+  sessionFile, reason, credential }) {
+  if (!path.isAbsolute(dataHome) || !TOKEN.test(credential) || !path.isAbsolute(wakeDir)
+    || !path.isAbsolute(sessionFile) || !["startup", "reload", "new", "resume", "fork"].includes(reason)) {
     throw new Error("invalid Pi owner registration");
   }
   const key = endpointName(file);
-  if (key?.sessionId !== sessionId || key.pid !== pid) throw new Error("invalid Pi launch identity");
+  if (key?.sessionId !== sessionId || key.pid !== pid
+    || !await claimSessionIdentity({ dataHome, sessionId, sessionFile, reason })) {
+    throw new Error("Pi session identity is not owned by this session file");
+  }
   const dir = sessionOwnersRoot(dataHome);
   await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
-  return writePrivateEndpoint(path.join(dir, file), { version: 1, sessionId, pid, cwd,
-    wakeDir, credentialHash: wakeIdentity(credential) });
+  return writePrivateEndpoint(path.join(dir, file), { version: 1, sessionId, pid, cwd, wakeDir, sessionFile,
+    credentialHash: wakeIdentity(credential) });
 }
 
 export async function readSessionOwner(dataHome, file, timeoutMs) {
@@ -184,7 +216,8 @@ export async function readSessionOwner(dataHome, file, timeoutMs) {
   const [entry] = await readPrivateRecords(dir, [path.join(dir, file)], { timeoutMs });
   const record = entry?.record;
   return record && TOKEN.test(record.credentialHash ?? "") && typeof record.wakeDir === "string"
-    && path.isAbsolute(record.wakeDir) ? record : null;
+    && path.isAbsolute(record.wakeDir) && typeof record.sessionFile === "string"
+    && path.isAbsolute(record.sessionFile) ? record : null;
 }
 
 // A dedicated node:http agent without proxyEnv is independent of fetch's

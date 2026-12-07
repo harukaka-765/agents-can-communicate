@@ -23,20 +23,23 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
     try { await handlers.get("session_shutdown")?.(); }
     finally { await removeFixture(profile); }
   });
+  const sessionId = "pi-extension-test-session";
+  const sessionFile = path.join(profile, "sessions", `${sessionId}.json`);
+  await mkdir(path.dirname(sessionFile), { recursive: true });
+  await writeFile(sessionFile, "session history");
   const dataHome = path.join(profile, "acc-data");
   const project = path.join(profile, "workspace");
   await mkdir(project);
   const install = await createPiAdapter().install({ home: profile, dataHome });
   assert.equal(install.ok, true);
   const { default: activate } = await import(pathToFileURL(path.join(install.changes[0], "index.ts")));
-  const sessionId = "pi-extension-test-session";
   const clientPid = process.pid;
   let mcp;
   activate({ on: (event, handler) => handlers.set(event, handler),
     registerMcpServer: (name, config) => { mcp = { name, ...config }; },
     sendUserMessage: (prompt, options) => prompts.push({ prompt, options }) });
-  const start = () => handlers.get("session_start")({}, { sessionManager: {
-    getSessionId: () => sessionId, getCwd: () => project,
+  const start = (reason = "startup", file = sessionFile) => handlers.get("session_start")({ reason }, { sessionManager: {
+    getSessionId: () => sessionId, getSessionFile: () => file, getCwd: () => project,
   } });
   await start();
 
@@ -61,6 +64,14 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   assert.equal(await checkOwner({ ...launch, credential: "0".repeat(64) }), null);
   assert.equal(await checkOwner(launch, { dataHome: path.join(profile, "another-store") }), null);
   assert.equal(await checkOwner(launch, { clientPid: clientPid + 1 }), null);
+  if (process.platform === "win32") {
+    const equivalentWakeDir = path.dirname(file).replace(/Users/i, "users");
+    const discovered = await createPiAdapter().authorizeMcpSession({ target: {
+      sessionId, instance: launch.file, cwd: project, wakeDir: equivalentWakeDir,
+    }, clientPid, dataHome });
+    assert.equal(discovered?.event.sessionId, sessionId,
+      "equivalent Windows directory casing resolves to the verified owner");
+  }
   assert.deepEqual(await discoverNativeSessions(), [{ sessionId, cwd: project, clientPid,
     instance: launch.file, wakeDir: path.dirname(file) }]);
 
@@ -135,11 +146,22 @@ test("the Pi extension publishes a discoverable endpoint and removes it on shutd
   await rename(backup, wakeDir);
   // Leave the previous launch's wake bytes behind, as an interrupted process would.
   await writeFile(file, JSON.stringify(endpoint), { mode: 0o600 });
-  await start();
+  await start("resume");
   const resumed = JSON.parse(mcp.env.ACC_PI_LAUNCH);
   assert.notEqual(resumed.file, launch.file);
   const resumedFile = path.join(profile, "acc-wake", resumed.file);
   assert.equal(JSON.parse(await readFile(resumedFile)).sessionId, sessionId);
   await handlers.get("session_shutdown")();
   await assert.rejects(readFile(resumedFile), { code: "ENOENT" });
+  const copiedSession = path.join(profile, "imports", `${sessionId}.json`);
+  await mkdir(path.dirname(copiedSession), { recursive: true });
+  await writeFile(copiedSession, "copied history");
+  await start("startup", copiedSession);
+  assert.match(mcp.env.ACC_MCP_PARTICIPANT, /^pi_inbox_/,
+    "a copied session ID must not claim the existing durable inbox");
+  assert.equal(mcp.env.ACC_PI_LAUNCH, "");
+  const copiedInbox = await mcpCall("acc_inbox", { messageId: afterResume });
+  assert.equal(copiedInbox.isError, true);
+  assert.doesNotMatch(JSON.stringify(copiedInbox), new RegExp(afterResume));
+  await handlers.get("session_shutdown")();
 });

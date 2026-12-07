@@ -1021,6 +1021,9 @@ export async function registerNativeSession({ adapterId, adapters, event: target
   const register = async () => {
     const adapter = adapters?.[adapterId];
     if (adapter === undefined || !Number.isInteger(clientPid) || clientPid <= 0) return skipped("unsupported");
+    if (typeof adapter.isMcpSessionOwnerActive !== "function" && adapter.isMcpSessionOwnerActive !== undefined) {
+      usage("optional isMcpSessionOwnerActive must be a function", { id: adapter.id });
+    }
     const shared = typeof adapter.authorizeMcpSession === "function";
     if (mcpLaunch !== undefined && !shared) return skipped("unsupported");
     const resolvedDataHome = dataHome ?? platformDataHome({ env });
@@ -1080,7 +1083,12 @@ export async function registerNativeSession({ adapterId, adapters, event: target
           };
         } else if (record.state !== "open") binding = null;
         else if (binding.clientPid && binding.clientPid !== clientPid && !clientGone(binding)) {
-          return skipped("owner_still_running");
+          const previousOwnerActive = typeof adapter.isMcpSessionOwnerActive === "function"
+            ? await adapter.isMcpSessionOwnerActive({ dataHome: resolvedDataHome,
+              instance: binding.clientInstance, sessionId: event.sessionId,
+              clientPid: binding.clientPid, timeoutMs: Math.max(1, Math.min(1_000, deadline - Date.now())) })
+            : true;
+          if (previousOwnerActive) return skipped("owner_still_running");
         }
       }
       const started = await HANDLERS.sessionStart({ event, context, adapter, adapterId, binding,
