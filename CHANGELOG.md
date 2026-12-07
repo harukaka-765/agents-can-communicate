@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — experimental Pi adapter
+
+- The Pi extension connects the session to ACC over MCP and supports an
+  authenticated loopback wake that carries a message ID, not the message body.
+  The durable inbox remains available when live delivery is unavailable.
+- Existing Pi sessions can enroll on their first Resume or Reload. Identity
+  records are published atomically. Once a new launch takes over, the previous
+  launch loses access, including after the successor finishes.
+
+| Development artifact | Value |
+|---|---|
+| Built from | `a9197fdc3c08cd11a0a898fcf959024c55446f73` |
+| Tarball | `agents-can-communicate-0.16.0.tgz`, 700,518 bytes, 413 files |
+| sha256 | `1a312579d33a93c6351cd8cec35403cd84cface73d277a9ddf8f7f74d89f1837` |
+
+The exact archive passed package verification. See
+[development evidence](docs/release-evidence/pi-native-delivery.md) for the
+real-client observations and their limits.
+
 ## Unreleased — README installation link
 
 - The GitHub README links to the ACC installation walkthrough on getacc.dev. The link

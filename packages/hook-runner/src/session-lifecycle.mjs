@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lstat, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { withWriterMutex } from "@agents-can-communicate/storage-filesystem";
@@ -10,4 +11,24 @@ export function withSessionLifecycle({ root, sessionId, clock, deadlineAt }, ope
   const key = createHash("sha256").update(String(sessionId)).digest("hex");
   return withWriterMutex({ locks: path.join(root, "lifecycle-locks", key) },
     { root, clock, deadlineAt }, operation);
+}
+
+const retiredOwnerFile = ({ root, sessionId, instance }) => path.join(root, "retired-native-owners",
+  createHash("sha256").update(JSON.stringify([sessionId, instance])).digest("hex"));
+
+export async function isNativeOwnerRetired(owner) {
+  try { await lstat(retiredOwnerFile(owner)); return true; }
+  catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+// The marker belongs to the lifecycle key, so it survives further session
+// generations. Its presence is sufficient even if publication was interrupted.
+export async function retireNativeOwner(owner) {
+  const file = retiredOwnerFile(owner);
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  try { await writeFile(file, "", { flag: "wx", mode: 0o600, flush: true }); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
 }
