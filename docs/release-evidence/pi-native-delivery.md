@@ -2,21 +2,25 @@
 
 ## Development candidate
 
-- Source: clean commit `ed454f0181860a2a4b5c37cdd1d1075a6e630b8e`.
-- Archive: `agents-can-communicate-0.16.0.tgz`, 695,916 bytes, 411 entries.
-- SHA-256: `682a8536008c2329d5a8b68f8042458d20bf8cd75d18acdf9af49b12c2ccd5f2`.
+- Source: clean commit `0abe5391b950aad42e0b7134a3b0ecee5c15592b`.
+- Archive: `agents-can-communicate-0.16.0.tgz`, 696,087 bytes, 411 entries.
+- SHA-256: `289dbcf10cf61ef9f977005d8d389780e9425dec781669295fd6590453d5a711`.
 - The exact archive passed `scripts/verify-package.mjs` on Windows x64 with
   Node 24.18.0, system `tar.exe`, and `ACC_NO_UPDATE_CHECK=1`. This covers archive
   contents, certification references, links, clean installation, doctor, a
   non-Git workspace and the install/uninstall smoke.
 - The same archive installed offline into an isolated consumer and launched Pi
-  1.8.0 in RPC mode. The first status call did not report a live binding; the
-  next discovered the same launch and reported one reachable binding. The
-  endpoint rejected an invalid bearer token, Pi shutdown removed its wake
+  1.8.0 in RPC mode. The first status call reported one reachable Pi binding.
+  The endpoint rejected an invalid bearer token, Pi shutdown removed its wake
   record, and uninstall removed the extension. The capture is at
-  `/tmp/acc-pi-fork-candidate.0LTY18/real-pi-rpc.log`.
+  `/tmp/acc-pi-ci-fix.uYH6qv/real-pi-rpc.log`.
 
 ## Previous candidates
+
+The package from `ed454f0181860a2a4b5c37cdd1d1075a6e630b8e` was 695,916 bytes
+with SHA-256 `682a8536008c2329d5a8b68f8042458d20bf8cd75d18acdf9af49b12c2ccd5f2`.
+It passed package verification and the Pi RPC smoke. The second status call
+reported a reachable binding. Evidence remains under `/tmp/acc-pi-fork-candidate.0LTY18/`.
 
 The package from `88a33991ce10c0f7aadcec500a3e42ca2b0fb6b1` was 692,048 bytes
 with SHA-256 `a4531b011955636a566e15e4bc33e6937dd9570bb418af8e8a70338bac3a5dd3`.
